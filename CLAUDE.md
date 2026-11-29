@@ -39,9 +39,10 @@ The boost flow was ported back from the OnlyBoosts fork in 2026-08 (merge
 - **Every widget change ends the same way**: `cd login-widget && npm run build`
   (three vite targets, including the edge signer
   `functions/_shared/nostr-sign.js`), bump `VERSION` in `sw.js`, commit the
-  rebuilt bundle, then run the five test scripts from the repo root:
+  rebuilt bundle, then run the six test scripts from the repo root:
   `node scripts/test-sign-boost.mjs`, `test-boost-modal-render.mjs`,
-  `test-keysend-upgrade.mjs`, `test-boostbox.mjs`, `test-payment-lookup.mjs`.
+  `test-keysend-upgrade.mjs`, `test-boostbox.mjs`, `test-payment-lookup.mjs`,
+  `test-voice-message.mjs`.
   They prove shapes, not rendering — after a structural change, open a modal
   in a browser.
 - **`assets/css/theme.css` and the widget's `var()` fallbacks are mirrors.**
@@ -439,6 +440,57 @@ anything else stays an anchor. Things that fail silently if missed:
   (`trimTrailingNewline` and the `afterBlock` flag), or every GIF carries a
   blank line above and below it. A preview that later misses leaves the
   shorter gap; that is accepted.
+
+## Voice boosts (voice-boosts, lb-v107)
+
+Reed's feature, 2026-11-28: the show and episode boost forms take a voice
+message of up to 3:00 (`components/VoiceRecorder.jsx`; the Feature boost
+leaves it off, `allowVoice={!feature}`), recorded with the time left counting
+down or attached as a file, listened back, re-recorded, removed or saved.
+The clip is a 64 kbps mono MP3 on blossom.primal.net (Reed's call: long-term
+storage is not critical, the show plays them on air; a self-hosted Blossom
+server is tabled for the OnlyBoosts version), and the cards play it
+(`assets/js/voice-player.js`, built for the hosts reading boosts from a
+browser tab: big play button, seek bar, Save for Riverside's media board).
+Things that fail silently if missed:
+
+- **The link rides in the MESSAGE, last, and the text yields to it**
+  (`composeVoiceMessage` in `login-widget/src/lib/voiceMessage.js`). That is
+  why nothing else changed: the message already reaches the keysend TLV, the
+  30078 receipt, the ledger, the site-signed show note (which `/api/sign-boost`
+  accepts as free text), the donor's own note and the bots' fallback
+  standalone, so the byte-identical rule holds with no bots change. The show
+  note cuts its message at 1500 characters, so the TEXT is cut instead of the
+  link (`VOICE_TEXT_MAX`, the field's limit while a clip is attached). No
+  `imeta` is added to any note; an `.mp3` link is enough. A single-leg retry
+  reports `sentMessageRef`, the message the initial run sent.
+- **The upload happens on the Boost press, before any payment** (the message
+  leaves with the payment), so a clip from a boost never sent never leaves
+  the browser; a failed upload stops the press with nothing paid. Boosting as
+  yourself signs the upload (kind 24242) with your key; Anon and logged-out
+  boosts use a throwaway key (`uploadBlob({ throwaway })` in `blossom.js`),
+  never the show key. The answered URL must be
+  `https://blossom.primal.net/<sha256 of our bytes>.mp3` (`voiceClipHash`) or
+  it never reaches a payment. Nothing on Primal can be deleted; a bad clip is
+  hidden from our cards with `EXCLUDED_NOTE_IDS`.
+- **Every page's CSP needs `blob:` in media-src** (all nine HTML pages and the
+  `/ep###` head in `functions/_middleware.js`): the review player plays an
+  object URL. `test-voice-message.mjs` scans all ten. `connect-src` stays
+  without `blob:`; nothing fetches the object URL.
+- **Three static files under `/assets/widgets/`, outside the bundle**:
+  `voice-capture-worklet.js` (audio thread, mono, batches of 4096),
+  `voice-encoder-worker.js` (encodes while the person talks, so Stop is
+  instant on any phone) and `lamejs.js` (vendored @breezystack/lamejs 1.2.7,
+  LGPL, loaded only by the worker). The service worker serves them
+  stale-while-revalidate, so `voiceRecorder.js` loads them with `?v=1`: bump
+  it whenever their messages change. iOS starts audio only inside the tap, so
+  `startVoiceRecording` must stay the first call in the click handler.
+- **`mediaKindOf` answers `'audio'`** for .mp3/.m4a/.ogg/.opus/.wav/… and for
+  an imeta `m audio/*`, which wins over a video extension (NIP-A0 clips are
+  often .mp4). `buildMediaEl` hands audio to `buildVoicePlayer`. The player
+  fetches nothing until the card nears the viewport (metadata only), plays
+  one clip at a time per page, and saves by fetch-to-blob (the `download`
+  attribute is ignored cross-origin; Primal answers CORS `*`).
 
 ## "New Member!" badge on the boost wall (lb-v84, 2026-10-08)
 

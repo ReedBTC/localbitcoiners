@@ -5,19 +5,25 @@
  * without a DOM. The renderer asks three things of a link token:
  *
  *   stripBoilerplate(text)    the note minus what the boosting app appended
- *   mediaKindOf(url, imeta)   'image' | 'video' | null — paint it inline?
+ *   mediaKindOf(url, imeta)   'image' | 'video' | 'audio' | null — paint it
+ *                             inline (audio as voice-player.js's player)?
  *   splitTrailingPunct(raw)   the URL without the sentence's full stop
  *   linkLabel(url)            the short text the anchor shows
  *
  * The decision is by file extension first and by the note's NIP-92 `imeta`
  * tags second (a client that attaches an image says `m image/png` beside the
- * url, which is how an extension-less upload is still known to be a picture).
+ * url, which is how an extension-less upload is still known to be a picture),
+ * with one exception: an imeta that says `audio/…` wins over the extension,
+ * because a NIP-A0 voice clip is often an .mp4 or .webm that would otherwise
+ * read as video. The site's own voice boosts are .mp3 (voiceMessage.js in the
+ * login widget) and need no imeta.
  * Anything else stays a link, and the link-preview module decides whether a
  * card can be fetched for it.
  */
 
 const IMAGE_EXT_RE = /\.(?:gif|png|jpe?g|webp|avif)$/i
 const VIDEO_EXT_RE = /\.(?:mp4|webm|m4v|mov)$/i
+const AUDIO_EXT_RE = /\.(?:mp3|m4a|aac|oga|ogg|opus|wav|flac)$/i
 
 // Sentence punctuation glued to the end of a URL is not part of it:
 // "see https://example.com/page." should link to /page, and the full stop
@@ -63,11 +69,13 @@ export function imetaMapOf(tags) {
 
 export function mediaKindOf(url, imeta = null) {
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return null
+  const info = imeta && typeof imeta.get === 'function' ? imeta.get(url) : null
+  const mime = info?.mime || ''
+  if (mime.startsWith('audio/')) return 'audio'
   const path = pathnameOf(url)
   if (IMAGE_EXT_RE.test(path)) return 'image'
   if (VIDEO_EXT_RE.test(path)) return 'video'
-  const info = imeta && typeof imeta.get === 'function' ? imeta.get(url) : null
-  const mime = info?.mime || ''
+  if (AUDIO_EXT_RE.test(path)) return 'audio'
   if (mime.startsWith('image/')) return 'image'
   if (mime.startsWith('video/')) return 'video'
   return null

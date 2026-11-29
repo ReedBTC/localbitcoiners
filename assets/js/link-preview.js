@@ -5,7 +5,9 @@
  *
  *   buildMediaEl(url, kind)      an <img> or <video> for a picture or clip
  *                                the note links to (a GIF, a screenshot, an
- *                                mp4), bounded by CSS, linking to the file
+ *                                mp4), bounded by CSS, linking to the file;
+ *                                an 'audio' link (a voice boost) becomes
+ *                                voice-player.js's player
  *   attachLinkPreview(host, url) a placeholder that becomes a card (thumbnail,
  *                                site, title, description) once the card is
  *                                near the viewport and /api/link-preview has
@@ -21,6 +23,8 @@
  * Everything from the endpoint is untrusted: text goes through textContent,
  * the image URL through isSafeUrl before <img>, and nothing near innerHTML.
  */
+
+import { buildVoicePlayer } from '/assets/js/voice-player.js'
 
 const ENDPOINT = '/api/link-preview'
 const STORE_PREFIX = 'lb:lp:'
@@ -38,6 +42,7 @@ function isSafeUrl(url) {
 }
 
 export function buildMediaEl(url, kind) {
+  if (kind === 'audio') return buildVoicePlayer(url)
   const fig = document.createElement('span')
   fig.className = 'note-media is-' + kind
   if (kind === 'video') {

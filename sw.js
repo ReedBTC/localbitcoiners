@@ -280,7 +280,13 @@
 // episode cards, the /ep### page and its link previews, and the Top
 // Episodes tiles, which drop the place caption over it. The inline scripts,
 // home-rails.js and episode.css are cached.
-const VERSION = 'lb-v106';
+// lb-v107 (2026-11-29): voice boosts. The show and episode boost forms record
+// a voice message (or take an audio file), encode it to MP3 in a worker, and
+// upload it to blossom.primal.net before paying; its link rides in the
+// message and the boost cards play it (voice-player.js). The widget bundle,
+// link-preview.js, note-media.js and boosts-thread.css are cached; the
+// worklet, worker and vendored lamejs are new.
+const VERSION = 'lb-v107';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

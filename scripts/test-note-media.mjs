@@ -62,6 +62,23 @@ ok('an extension-less URL is media when the imeta tag says image/*', () => {
   assert.equal(imetaMapOf(null).size, 0)
   assert.equal(imetaMapOf([['imeta', 'm image/png']]).size, 0)
 })
+ok('a voice boost clip and other audio files are audio', () => {
+  const clip = 'https://blossom.primal.net/2973aed99108267b2b1c4cd1e4749b8edb1fe62d1c96a0cf2b152cb6926e23bb.mp3'
+  assert.equal(mediaKindOf(clip), 'audio')
+  assert.equal(mediaKindOf('https://x.test/memo.M4A'), 'audio')
+  assert.equal(mediaKindOf('https://x.test/a.ogg?dl=1'), 'audio')
+  assert.equal(mediaKindOf('https://x.test/a.opus'), 'audio')
+  assert.equal(mediaKindOf('https://x.test/a.wav'), 'audio')
+})
+ok('an imeta that says audio/* wins over a video extension (NIP-A0 clips are .mp4 / .webm)', () => {
+  const mp4 = 'https://blossom.primal.net/5fe7df0e46ee6b14b5a8b8b92939e84e3ca5e3950eb630299742325d5ed9891b.mp4'
+  assert.equal(mediaKindOf(mp4), 'video')
+  assert.equal(mediaKindOf(mp4, imetaMapOf([['imeta', `url ${mp4}`, 'm audio/mp4', 'duration 8']])), 'audio')
+  const webm = 'https://x.test/voice.webm'
+  assert.equal(mediaKindOf(webm, imetaMapOf([['imeta', `url ${webm}`, 'm audio/webm']])), 'audio')
+  const bare = 'https://blossom.test/abcdef0123'
+  assert.equal(mediaKindOf(bare, imetaMapOf([['imeta', `url ${bare}`, 'm audio/mpeg']])), 'audio')
+})
 
 console.log('splitTrailingPunct')
 ok('a full stop, comma or quote after the URL is text, not href', () => {

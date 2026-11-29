@@ -243,6 +243,7 @@ export default function BoostModal({ user, onClose, prefillMessage = '', feature
               onSettled={onSettled}
               onRequestSignIn={onRequestSignIn}
               onRequestWallet={onRequestWallet}
+              allowVoice={!feature}
             />
           </div>
 
