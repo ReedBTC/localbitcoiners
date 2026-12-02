@@ -95,7 +95,7 @@ This is the boost from 2026-09-03 rewritten as a keysend leg to Reed:
   "app_name": "bullishBoosts",
   "app_version": "1.0.0",
   "podcast": "Local Bitcoiners",
-  "feedID": "7683299",
+  "feedID": "8129640",
   "guid": "56fbb1aa-da79-5e4b-bebc-3b934ab8914c",
   "url": "https://serve.podhome.fm/rss/56fbb1aa-da79-5e4b-bebc-3b934ab8914c",
   "episode": "Quiet on Quantum Loud on Privacy w/Satsie and Armin: Boston, MA | Ep. 027",
@@ -118,8 +118,8 @@ Which fields each reader actually uses:
 |---|---|---|
 | `action` | `boost` or `stream` | must be `boost` |
 | `podcast` | displayed | feed gate: must be exactly `Local Bitcoiners` if present |
-| `feedID` / `feedId` / `feed_id` | | feed gate: `7683299` if present |
-| `url` | | feed gate: the Fountain feed URL if present |
+| `feedID` / `feedId` / `feed_id` | | feed gate: `8129640` (or the pre-merge `7683299`) if present |
+| `url` | | feed gate: the Podhome feed URL (or the old Fountain URL) if present |
 | `guid` / `feedGuid` / `podcastGuid` | | feed gate: `56fbb1aa-…` if present |
 | `episode` | displayed | episode title; placeholder values (`0`, `undefined`, …) are treated as absent |
 | `episode_guid` / `item_guid` (either case) | | ties the boost to the episode; strongly recommended |
@@ -242,7 +242,7 @@ Use these exact values wherever a field asks for them.
 |---|---|
 | Podcast title | `Local Bitcoiners` |
 | Podcast guid | `56fbb1aa-da79-5e4b-bebc-3b934ab8914c` |
-| Podcast Index feed id | `7683299` |
+| Podcast Index feed id | `8129640` (formerly `7683299`; Podcast Index merged the two on 2026-12-02) |
 | Feed URL | `https://serve.podhome.fm/rss/56fbb1aa-da79-5e4b-bebc-3b934ab8914c` |
 | Episode guid | the `<guid>` of the RSS item, e.g. `12649a7e-ad7e-4db6-a384-56900442ab6c` for Ep. 027 |
 
