@@ -167,6 +167,25 @@ const EXCLUDED_NOTE_IDS = new Set([
   'f4ec888b64c4448f1c39f2efe0fd17a885aa86bb80f4802498dc0f559e354d4b',
   '5c66e1fe528a4231df9634d232d1231ace845a3b67c1407e721309fef7624613',
   '569ec88fd2d710091dc55066569da13d2f4f54d9952f796c67a3cd0624e15368',
+  // 2026-12-03: seven Chad and Reeds Podcast payments (2026-07-22 to 10-04,
+  // Castamatic and BoostMeBitch) the publisher booked as LB once a refused
+  // payment's feed-page read failed; each pair is the standalone, then the
+  // megathread reply. The bots' EXCLUDED_EVENT_IDS (boost_wall.py) drops the
+  // same ids from the wall file; this list also covers the relay fallback.
+  // 0a9bae72… (the first reply) was already hidden above on 2026-07-22.
+  '03dd5990edf7d7f06e413828b0236d2478554b4f5f3a0e259316b59fc97ac5af',
+  '9b6848c14bb390ce94bb85b10b4a3088d707d38303c3089e8d03a92b2733f45b',
+  'dfdbff566519ce7a63a395bafe58640b8b548603582da84cb5048ca239e9e458',
+  'a99728e55e9548fbd9d79945a3ba4c5e70cec46372f600c77b0b40ad6d501a1f',
+  '31c2b4cbfc43b1c41c09a28e2120570de44e46b1f8ed20908ed14efef1f36eb6',
+  'a9c9beeb3e121c35f487a3df0ddd19e52c33c417b61f38a2c2d4ef5fa93a8275',
+  '543af09d62b9ccada562f7ea1a8b351b9bf623b1191ecfd018115c407816429c',
+  '271ea85d63e5aa35084032b8bf87b5d567895b830084c2b48f759408441280c8',
+  'eb56b7d7d6f00d674cbe7c749e73f2f26adb213f8681039d4dbe35e9cbc60de5',
+  'b0ad07f5caa891e12534e9e619942735082ce047849e56219e89e280fed41608',
+  '38d95ccf2460e15769bb939c4433a4541ee408dbd88fab5bc22e31f70466a224',
+  'ad998acc3898eff0349c9b5d22c4d26f6ec93b62f62a92846b0b156c4d8afd95',
+  '0398b9dd207aa0ba76b7b9d589a984a4490415de7ad871487d1de4b4417c6585',
 ])
 
 // ── Module state ─────────────────────────────────────────────────────
