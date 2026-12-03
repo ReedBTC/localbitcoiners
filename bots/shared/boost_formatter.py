@@ -133,7 +133,8 @@ LB_SHOW_URL   = f"https://fountain.fm/show/{LB_SHOW_ID}"
 # the note with the show / episode. See build_podcast_guid_tags.
 LB_FEED_GUID  = LB.guid
 
-# Podcast Index feed id for the Local Bitcoiners feed (byfeedid=7683299).
+# Podcast Index feed id for the Local Bitcoiners feed (byfeedid=8129640;
+# the pre-merge id 7683299 is accepted too, see LB.feed_ids in feeds.py).
 # The most spoof-resistant of the feed-identity signals a boostagram carries.
 # Confirmed against the PI API alongside LB_FEED_GUID / RSS_FEED. See
 # LB_FEED_IDENTITY and feed_verdict for how these gate incoming boosts.
@@ -1232,8 +1233,8 @@ def _fountain_episode_feed(episode_url, cache):
 KNOWN_BOOST_PAGE_HOSTS = ("fountain.fm", "castamatic.com", "tardbox.com")
 
 # Any of these appearing in a boost page's HTML positively names Local
-# Bitcoiners. Deliberately excludes LB_FEED_ID ("7683299") — a bare 7-digit
-# number matches by coincidence in a page of ids and timestamps.
+# Bitcoiners. Deliberately excludes the PI feed ids ("8129640", "7683299") —
+# a bare 7-digit number matches by coincidence in a page of ids and timestamps.
 LB_PAGE_MARKERS = LB.page_markers
 
 def _boost_page_host(url):
