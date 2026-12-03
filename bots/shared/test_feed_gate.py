@@ -458,12 +458,41 @@ def test_episode_page_link():
     check("unknown episode with no URL prints no 🔗 line", "🔗" not in note)
 
 
+# ── 12. a keysend on a Podhome-era episode takes its id from the map ────────
+def test_keysend_episode_id_map():
+    print("keysend boost: lb_episode_ids.json fallback")
+    real_get, real_scrape = bf.requests.get, bf.scrape_fountain_episode
+    bf.requests.get = _no_network
+    bf.scrape_fountain_episode = lambda url: (None, [])
+    try:
+        # The live 2026-12-02 BoostMeBitch boost (2d472e65…): the Podhome feed
+        # has no Fountain id for Ep. 039, so before this fallback the keysend
+        # carried no episode_id and the publisher skipped it as a live boost.
+        ks = dict(LB_KEYSEND, appId=4, boostagram=dict(
+            LB_KEYSEND["boostagram"],
+            episode="PlebLab and Embracing DIY Culture in Bitcoin w/Car: Austin, TX | Ep. 039"))
+        cache = _offline_cache()
+        cache["episode_id_map"] = {"039": "AeJtMnA7LR5dNrvg4a6R"}
+        info = bf.classify_lb_tx(ks, cache)
+        check("the map supplies the episode id",
+              info is not None and info["episode_id"] == "AeJtMnA7LR5dNrvg4a6R")
+        check("…and the note links the episode page",
+              "🔗 https://localbitcoiners.com/ep039" in bf.format_note_from_info(info))
+        cache = _offline_cache()
+        cache["episode_id_map"] = {}
+        info = bf.classify_lb_tx(ks, cache)
+        check("an episode the map lacks still classifies, with no id",
+              info is not None and info["episode_id"] is None and not info["show_level"])
+    finally:
+        bf.requests.get, bf.scrape_fountain_episode = real_get, real_scrape
+
+
 def main():
     for t in (test_feed_verdict, test_host_matching, test_unknown_host_feed,
               test_classify_dispatch, test_no_substring_host_dispatch,
               test_registry, test_wallet_gate, test_unrouted_records,
               test_boost_session, test_podhome_move,
-              test_episode_page_link):
+              test_episode_page_link, test_keysend_episode_id_map):
         t()
         print()
     if FAILURES:

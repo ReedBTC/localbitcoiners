@@ -2339,6 +2339,18 @@ def _classify_keysend(tx, boostagram, payment_hash, settled_at, our_msats, cache
     if not episode_url and episode_title_raw:
         episode_url = get_episode_url_from_rss(episode_title_raw, cache) or ""
 
+    # Fallback: lb_episode_ids.json keyed on the title's episode number. The
+    # Podhome feed (2026-11-25) carries no Fountain ids, so the RSS lookups
+    # above find none, and a keysend with no episode_id is skipped by the
+    # publisher as a livestream boost. Same fallback as the Castamatic and
+    # website paths.
+    if not (episode_url and "fountain.fm" in episode_url):
+        episode_number = _extract_episode_number(episode_title_raw)
+        fountain_id = _ensure_episode_id_map(cache).get(episode_number) if episode_number else None
+        if fountain_id:
+            episode_url = f"https://fountain.fm/episode/{fountain_id}"
+            print(f"  [info] keysend boost {payment_hash[:12]}... — using episode_id_map fallback for Ep {episode_number} → {fountain_id}")
+
     guests = []
     if episode_url and "fountain.fm" in episode_url:
         _, guests = scrape_fountain_episode(episode_url)
