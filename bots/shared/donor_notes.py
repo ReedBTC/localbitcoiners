@@ -195,11 +195,6 @@ def needs_comment_check(info):
 
 # ── rule 6: a keysend with no npub, paired by app and episode ─────────────────
 
-_MENTION_RE = r"nostr:n(?:pub|profile)1[02-9ac-hj-np-z]+"
-_MAX_MENTIONS = 6
-_MAX_NAME_WORDS = 5     # a display name as BoostMeBuddy prints it after "@"
-
-
 def _app_slug(s):
     return re.sub(r"[^a-z0-9]", "", str(s or "").casefold())
 
@@ -215,29 +210,16 @@ def message_in_note(ledger_message, note_text):
     """The payment's message, however short, appears in the note. True when
     the payment carries no message. A BoostMeBuddy ledger row keeps a mention
     as "@Business Cat" where the signed note has `nostr:npub1…`, so an "@"
-    in the ledger may stand for a mention in the note: the name after it is
-    one to five words, the text after the name must follow the mention. A
-    changed word right after a name reads as part of the name; this is
-    corroboration beside sats, app and episode, not proof on its own."""
+    in the ledger may stand for a mention in the note
+    (`cov.mention_containment`, shared with the claim decision's
+    message_agreement since 2026-12-03); this is corroboration beside sats,
+    app and episode, not proof on its own."""
     a, b = donor_text(ledger_message), donor_text(note_text)
     if not a:
         return True
     if not b:
         return False
-    if a in b:
-        return True
-    parts = a.split("@")
-    if len(parts) < 2 or len(parts) - 1 > _MAX_MENTIONS:
-        return False
-    pattern = re.escape(parts[0])
-    for g in parts[1:]:
-        words = g.split(" ")
-        rests = []
-        for k in range(1, min(len(words), _MAX_NAME_WORDS) + 1):
-            rest = " ".join(words[k:])
-            rests.append(re.escape(" " + rest) if rest else "")
-        pattern += _MENTION_RE + "(?:" + "|".join(rests) + ")"
-    return re.search(pattern, b) is not None
+    return a in b or cov.mention_containment(a, b)
 
 
 def _ep3(n):

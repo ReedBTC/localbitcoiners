@@ -94,6 +94,28 @@ EXCLUDED_EVENT_IDS = {
     "f4ec888b64c4448f1c39f2efe0fd17a885aa86bb80f4802498dc0f559e354d4b",  # ph a1b27c20 reply
     "5c66e1fe528a4231df9634d232d1231ace845a3b67c1407e721309fef7624613",  # ph 88ed6060 standalone
     "569ec88fd2d710091dc55066569da13d2f4f54d9952f796c67a3cd0624e15368",  # ph 88ed6060 reply
+    # 2026-12-02 review: seven more Chad and Reeds Podcast boosts published as
+    # LB between 2026-07-22 and 2026-10-04. Each one's Castamatic JSON or
+    # Tardbox page names the other show today; on the run that published it
+    # the page could not be read, the gate saw "absent" and accepted. Closed
+    # by the feed_unverified flag on both classifiers plus the durable
+    # refusal (shared/boost_formatter.py#load_refused_hashes).
+    "03dd5990edf7d7f06e413828b0236d2478554b4f5f3a0e259316b59fc97ac5af",  # ph a2e3abfe standalone
+    "0a9bae72c5f6327bc4dfb18d85f2bc38ab66bf868529da49e3a213f39b40f282",  # ph a2e3abfe reply
+    "9b6848c14bb390ce94bb85b10b4a3088d707d38303c3089e8d03a92b2733f45b",  # ph 9a549bdd standalone
+    "dfdbff566519ce7a63a395bafe58640b8b548603582da84cb5048ca239e9e458",  # ph 9a549bdd reply
+    "a99728e55e9548fbd9d79945a3ba4c5e70cec46372f600c77b0b40ad6d501a1f",  # ph cdd18612 standalone
+    "31c2b4cbfc43b1c41c09a28e2120570de44e46b1f8ed20908ed14efef1f36eb6",  # ph cdd18612 reply
+    "a9c9beeb3e121c35f487a3df0ddd19e52c33c417b61f38a2c2d4ef5fa93a8275",  # ph 2e2e2732 standalone
+    "543af09d62b9ccada562f7ea1a8b351b9bf623b1191ecfd018115c407816429c",  # ph 2e2e2732 reply
+    "271ea85d63e5aa35084032b8bf87b5d567895b830084c2b48f759408441280c8",  # ph 9630c783 standalone
+    "eb56b7d7d6f00d674cbe7c749e73f2f26adb213f8681039d4dbe35e9cbc60de5",  # ph 9630c783 reply
+    # These two never reached the ledger, so only the audit's ORPHAN CARD
+    # check found them (a card whose payment has no ledger row).
+    "b0ad07f5caa891e12534e9e619942735082ce047849e56219e89e280fed41608",  # ph 044757fe standalone
+    "38d95ccf2460e15769bb939c4433a4541ee408dbd88fab5bc22e31f70466a224",  # ph 044757fe reply
+    "ad998acc3898eff0349c9b5d22c4d26f6ec93b62f62a92846b0b156c4d8afd95",  # ph 33783e29 standalone
+    "0398b9dd207aa0ba76b7b9d589a984a4490415de7ad871487d1de4b4417c6585",  # ph 33783e29 reply
 }
 
 # Payment-side fields, in the order they're written. Anything falsy is dropped

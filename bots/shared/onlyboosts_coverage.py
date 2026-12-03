@@ -92,6 +92,35 @@ def _norm_message(s):
     return s
 
 
+# A mention reaches the two sides in different clothes. The signed note has
+# `nostr:npub1…`; the payment's copy (a BoostMeBuddy boostagram, and so the
+# ledger row) keeps what the donor saw on screen, "@Business Cat".
+MENTION_RE = r"nostr:n(?:pub|profile)1[02-9ac-hj-np-z]+"
+MAX_MENTIONS = 6
+MAX_NAME_WORDS = 5      # a display name as BoostMeBuddy prints it after "@"
+
+
+def mention_containment(a, b):
+    """`a` (the payment's message) appears in `b` (the note) once each "@Name"
+    in `a` is allowed to stand for a `nostr:` mention in `b`. Both arguments
+    are already normalised (whitespace collapsed, casefolded). The name after
+    an "@" is one to five words and the text after the name must follow the
+    mention. A changed word right after a name reads as part of the name, so
+    this is corroboration beside the other signals, never proof on its own."""
+    parts = a.split("@")
+    if len(parts) < 2 or len(parts) - 1 > MAX_MENTIONS:
+        return False
+    pattern = re.escape(parts[0])
+    for g in parts[1:]:
+        words = g.split(" ")
+        rests = []
+        for k in range(1, min(len(words), MAX_NAME_WORDS) + 1):
+            rest = " ".join(words[k:])
+            rests.append(re.escape(" " + rest) if rest else "")
+        pattern += MENTION_RE + "(?:" + "|".join(rests) + ")"
+    return re.search(pattern, b) is not None
+
+
 def message_agreement(payment_message, note_text):
     """Does the donor's message on the payment agree with a note's text?
 
@@ -117,7 +146,10 @@ def message_agreement(payment_message, note_text):
     b = _norm_message(note_text)
     if not a or not b:
         return None
-    return a in b or b in a
+    # The mention form last: without it an "@Name" boost read as a positive
+    # disagreement with the donor's own note, the sats tier skipped that note,
+    # and the publisher claimed a boost the donor had already published.
+    return a in b or b in a or mention_containment(a, b)
 
 # How long a boost with no match yet waits before we conclude nobody published
 # one. Below this the note is held (not published at all) so it can still be

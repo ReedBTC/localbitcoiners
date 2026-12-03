@@ -19,6 +19,7 @@ from boost_formatter import (
     make_cache, is_dry_run,
     persist_cache, build_podcast_guid_tags, build_boost_claim_tags,
     resolve_item_guid, build_rss_item_index, fetch_event, record_donor_note,
+    should_retry_later, cursor_behind_held, load_refused_hashes, refused_this_run, WEBSITE_30078_RETRY_SEC,
 )
 import lnbits_source
 import boost_wall
@@ -239,14 +240,44 @@ def main():
     npubs_to_follow = []  # batched after the loop into a single kind-3 update
 
     newest_ts  = last_seen
+    seen_ts    = []   # every settledAt newest_ts advanced to this run
+    held_ts    = []   # settledAt of payments left for the next poll (see [retry])
     boost_count = 0
 
+    # Payments a past run of either bot positively refused (another show,
+    # another wallet). Never asked about again: asking the newest one again on
+    # every poll is how a single failed page read could turn "another show"
+    # into "could not tell". See load_refused_hashes.
+    refused = load_refused_hashes()
+
     for tx in candidates:
+        tx_hash = tx.get("paymentHash", "") or ""
+        if tx_hash and tx_hash in refused:
+            newest_ts = tx.get("settledAt", newest_ts)
+            seen_ts.append(newest_ts)
+            continue
         result = build_note_from_tx(tx, cache=cache)
         if not result:
             # Not a boost (or it's a stream — streams belong to weekly-recap).
             # Don't advance newest_ts here; we want last_seen to track the most
             # recent *boost* we've processed, mirroring the prior behavior.
+            #
+            # One case is not "not a boost": the classifier could not finish
+            # (a website leg whose kind 30078 no relay returns yet). The rest
+            # of the batch still publishes, and last_seen is kept behind this
+            # payment so the next poll asks again; published_events is the
+            # dedupe, so the stretch walked twice publishes nothing twice.
+            if should_retry_later(cache, tx.get("paymentHash", ""),
+                                  tx.get("settledAt", ""), WEBSITE_30078_RETRY_SEC):
+                held_ts.append(tx.get("settledAt", ""))
+                print(f"[retry] {tx.get('paymentHash', '')[:12]}... — "
+                      f"{cache['retry_later'][tx.get('paymentHash', '')]}; "
+                      f"last_seen stays behind it and the next poll asks again")
+            elif refused_this_run(cache, tx_hash):
+                # A refusal is final, so last_seen moves past it as it does
+                # past a published boost.
+                newest_ts = tx.get("settledAt", newest_ts)
+                seen_ts.append(newest_ts)
             continue
 
         info = result["info"]
@@ -274,15 +305,20 @@ def main():
                     save_published_events(published_events)
                 continue
 
-        # Defer keysend boosts the classifier couldn't tie to a Fountain
-        # episode — almost always livestream boosts (boostLink absent,
-        # episode_guid → <podcast:liveItem>). Note would render with no 🔗 and
-        # a "LIVE!" 🎙️ that buckets nowhere. last_seen stays behind so a
-        # backfill script can re-fetch these post-show.
+        # A keysend boost with no Fountain episode id publishes like any other
+        # (2026-12-03). It used to be skipped here as a livestream boost "for a
+        # backfill script", which never existed: the next published boost moved
+        # last_seen past it and it was gone, with one journal line to show for
+        # it (Reed's own Ep. 015 boost and a 333-sat BoostMeBitch boost on
+        # 2026-12-02). The feed gate has already said the boost is ours, and
+        # since the Podhome feed carries no Fountain ids, "no id" is the normal
+        # state of a new episode until its first Fountain boost: the note takes
+        # its 🎙️ title from the boostagram and its 🔗 from the episode number.
         if info["source"] == "keysend" and not info.get("episode_id"):
             ph = info.get("payment_hash", "")
-            print(f"[skip] live keysend boost — {ph[:12]}... {info['total_sats']:,} sats — {info.get('episode_title') or '<no title>'}")
-            continue
+            print(f"  [info] keysend boost {ph[:12]}... has no Fountain episode id — "
+                  f"publishing with what the boostagram carries "
+                  f"({info.get('episode_title') or '<no title>'})")
 
         # Defer a fresh fountain_boost whose donor comment isn't on Fountain
         # yet. The classifier sets fountain_comment_pending when the donor left
@@ -320,9 +356,10 @@ def main():
 
         # Defer a Fountain boost whose episode isn't in the LB RSS AND whose
         # fountain.fm page couldn't be read to confirm the show. The classifier
-        # accepts on uncertainty (right for sats-log, which re-runs), but here a
-        # misfiled note is irreversible — so BREAK and retry next poll, by which
-        # time the page answers 'lb' or 'other'. Bounded at 24h so a page that
+        # accepts on uncertainty and a misfiled note is irreversible, so BREAK
+        # and retry next poll, by which time the page answers 'lb' or 'other'
+        # (sats-log holds its row the same day, see hold_reason there; it
+        # booked at once until 2026-12-03). Bounded at 24h so a page that
         # never loads (deleted episode) can't block the queue forever; past
         # that it publishes with the [review] line still in the log.
         if info["source"] == "fountain_boost" and info.get("feed_unverified"):
@@ -335,8 +372,9 @@ def main():
                 age_sec = 99999999
             if age_sec < 86400:
                 ph = info.get("payment_hash", "")
-                print(f"[defer] fountain_boost {ph[:12]}... — episode not in LB RSS and "
-                      f"fountain.fm unreachable to confirm the show ({int(age_sec)}s old). "
+                print(f"[defer] {info.get('app_name') or 'Fountain'} boost {ph[:12]}... — not a "
+                      f"known LB episode and its page did not confirm the show "
+                      f"({int(age_sec)}s old). "
                       f"Holding this boost and the rest of this batch for the next poll.")
                 break
 
@@ -500,6 +538,15 @@ def main():
             # stays plain text (it's the same text from the same npub, and the
             # megathread/website render it without the header).
             standalone_id = publish_to_nostr(with_header_image(note, STANDALONE_BOOST_IMAGE), nsec, extra_tags=all_tags)
+            if not standalone_id:
+                # The publish raised before any relay was tried (no outbox, a
+                # signing error). Nothing went out and nothing is recorded, so
+                # stop here with last_seen behind this boost; advancing past it
+                # would drop it for good.
+                print(f"[retry] {payment_hash[:12]}... — the standalone note was not "
+                      f"published; holding this boost and the rest of this batch "
+                      f"for the next poll.")
+                break
             if standalone_id:
                 record_published_event(published_events, payment_hash, standalone_id, settled_at,
                                        boost_session=info.get("boost_session"))
@@ -560,10 +607,12 @@ def main():
             print("  [warn] No NSEC_LOCAL_BITCOINERS in config — skipping publish")
 
         newest_ts = tx.get("settledAt", newest_ts)
+        seen_ts.append(newest_ts)
 
     if boost_count == 0:
         print("No new boosts found.")
 
+    newest_ts = cursor_behind_held(newest_ts, seen_ts, held_ts, last_seen)
     if newest_ts and newest_ts != last_seen:
         save_last_seen(newest_ts)
         print(f"\nState updated → {newest_ts}")

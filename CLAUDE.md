@@ -545,6 +545,45 @@ cross-origin but allows CORS). Two things that fail silently if missed:
 - **The edge check is `env.ASSETS.fetch` (HEAD).** Without the binding
   (a unit harness) it answers "no" and the button falls through to the feed.
 
+## A boost the bots refuse stays refused, and the audit reads the wall (boost-pipeline-review, 2026-12-02)
+
+The node is a split recipient for Chad and Reeds Podcast too, so both bots
+gate every payment on its feed (`classify_lb_tx` in
+`bots/shared/boost_formatter.py`). A review on 2026-12-02 found 18 Chad and
+Reeds rows in the ledger, seven Chad and Reeds payments published as LB
+notes (five of those rows, and two that never reached the ledger), two LB
+boosts the bots had walked past, and nine ledger boosts with no card on the
+boost page. Things that fail silently if missed:
+
+- **A refusal is final.** `bots/sats-log/unrouted.csv` is not only a log; it
+  is the refused set both bots load (`load_refused_hashes`) and skip before
+  classifying. Neither cursor used to move past a refused payment, so the
+  newest one was classified again on every run (288 a day in the ledger),
+  and the first run on which its page failed to load read "unknown" and
+  booked it. Both cursors now move past a refusal (`refused_this_run`).
+  Deleting or truncating `unrouted.csv` reopens the lottery for anything
+  above a cursor; an unreadable file raises on purpose.
+- **"No feed signal" is not "ours".** A Fountain, Castamatic or Tardbox boost
+  that names no episode the show knows, and whose page did not confirm the
+  show, carries `feed_unverified`. The publisher defers it and the ledger
+  holds it (`hold_reason`), both for `FEED_UNVERIFIED_HOLD_SEC` (24 h); past
+  that it is accepted and the audit's UNPLACED check is the backstop.
+- **A website leg with no kind 30078 is retried for six hours**
+  (`WEBSITE_30078_RETRY_SEC`, `mark_retry_later` / `should_retry_later`),
+  and a held payment pins the cursor (`cursor_behind_held`). It used to be
+  walked past on the first miss; an Ep. 031 boost of 2026-10-08 was lost
+  that way with its receipt on the relays seconds earlier.
+- **A keysend boost with no `episode_id` publishes.** It used to be skipped
+  as a live boost. Since the Podhome feed (2026-11-25) no app can read a
+  Fountain id from the feed, so a keysend can arrive without one; the id
+  comes from `lb_episode_ids.json`.
+- **`coverage_audit.py` checks the hub, the ledger and the wall before
+  Nostr**: NO CARD, UNACCOUNTED, MISFILED, UNPLACED, ORPHAN CARD (its
+  docstring defines each). `--local` runs those alone. A hub that cannot be
+  read prints "NOT CHECKED", never a clean result. Findings are GitHub
+  issues with stable titles, and **an open issue with that title suppresses
+  the next one**, so close them once handled.
+
 ## Backfilled rows in the sats ledger
 
 Some `data/sats.csv` rows record boosts that were **sent but never arrived** —

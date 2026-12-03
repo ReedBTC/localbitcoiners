@@ -88,6 +88,8 @@ from boost_formatter import (
     build_rss_item_index, _extract_episode_number,
     FEATURABLE_KINDS, _NADDR_RE, _OB_EPISODE_URL_RE, decode_naddr,
     is_boost_shaped, record_unrouted, UNROUTED_COLUMNS, load_episode_id_map,
+    should_retry_later, tx_age_sec, load_refused_hashes, refused_this_run, cursor_behind_held,
+    WEBSITE_30078_RETRY_SEC, FEED_UNVERIFIED_HOLD_SEC,
 )
 from feeds import LB, identify_feed, is_ingest_tx
 from nostr_utils import (
@@ -1216,7 +1218,26 @@ def reconcile_episode_ids(rows, id_map):
     return changed
 
 
-def run_sats(config, state, existing_boost_hashes):
+def hold_reason(info, settled_at, now=None):
+    """Why a classified boost should wait for a later run instead of becoming
+    a row now, or None to book it.
+
+    Today one case: `feed_unverified`, a boost that names no episode the show
+    knows and whose page could not confirm the show (a Fountain episode page
+    that did not load, a Castamatic JSON or Tardbox page that was not fetched
+    or carries no feed). The classifier accepts those on uncertainty; the
+    publisher has always waited up to a day for the page to answer, and the
+    ledger now waits the same day. Past it the row is booked (a deleted
+    episode's page never answers) and the coverage audit's UNPLACED check is
+    the backstop."""
+    if info.get("feed_unverified") and tx_age_sec(settled_at, now) < FEED_UNVERIFIED_HOLD_SEC:
+        return (f"show not confirmed ({info.get('app_name') or 'Fountain'} boost, episode "
+                f"{info.get('episode_id') or '?'}: not a known LB episode and its "
+                "page named no show)")
+    return None
+
+
+def run_sats(config, state, existing_boost_hashes, refused=None):
     """Paginate Alby Hub and classify each tx.
 
     Boosts are processed incrementally (cursor-gated — skip txs at/below the
@@ -1228,6 +1249,21 @@ def run_sats(config, state, existing_boost_hashes):
     cursor, because their rows are re-aggregated from scratch each run (like the
     Fountain Firestore stream rows). Fountain BOLT11 streams are still skipped
     here — those come from Firestore in run_supporters().
+
+    A boost the classifier could not settle is HELD, not booked and not
+    skipped (2026-12-03): a Fountain boost whose show could not be confirmed
+    (`feed_unverified`, up to FEED_UNVERIFIED_HOLD_SEC) and a website leg
+    whose kind 30078 no relay returns yet (up to WEBSITE_30078_RETRY_SEC).
+    The cursor returned stays behind the earliest held payment, so the next
+    run classifies it again; rows already booked are skipped by hash. This
+    file keeps every boost row it has written and never re-checks one, so
+    "book it now, the next run will correct it" was never true here.
+
+    A payment the unrouted log holds is never classified again (`refused`,
+    read from unrouted.csv when not passed), and the cursor moves past one
+    refused on this run. Before that the newest refused payment was asked
+    about every five minutes, and the one run on which its page could not be
+    read booked it: see load_refused_hashes in boost_formatter.
 
     Returns (new_boost_rows, keysend_stream_txs, castamatic_stream_txs,
     newest_settled_at, stats_dict). `stats_dict["hub_error"]` is set when the
@@ -1253,7 +1289,12 @@ def run_sats(config, state, existing_boost_hashes):
     skipped_fountain_strm = 0
     offset                = 0
     limit                 = 500
+    skipped_refused       = 0
+    if refused is None:
+        refused = load_refused_hashes(UNROUTED_CSV)
     newest_ts             = state.get("last_processed")
+    seen_ts               = []   # every settledAt the cursor may advance to
+    held                  = []   # (settledAt, payment hash, why) left for the next run
     hub_error             = None
 
     while True:
@@ -1305,12 +1346,31 @@ def run_sats(config, state, existing_boost_hashes):
             payment_hash = tx.get("paymentHash", "") or ""
             if payment_hash and payment_hash in existing_boost_hashes:
                 skipped_dup += 1
+                seen_ts.append(settled_at)
+                if newest_ts is None or settled_at > newest_ts:
+                    newest_ts = settled_at
+                continue
+
+            if payment_hash and payment_hash in refused:
+                skipped_refused += 1
+                seen_ts.append(settled_at)
                 if newest_ts is None or settled_at > newest_ts:
                     newest_ts = settled_at
                 continue
 
             info = classify_lb_tx(tx, cache=cache)
             if not info:
+                if should_retry_later(cache, payment_hash, settled_at,
+                                      WEBSITE_30078_RETRY_SEC):
+                    held.append((settled_at, payment_hash,
+                                 cache["retry_later"][payment_hash]))
+                    continue
+                if refused_this_run(cache, payment_hash):
+                    # Refused for good: unrouted.csv has it after this run.
+                    refused.add(payment_hash)
+                    seen_ts.append(settled_at)
+                    if newest_ts is None or settled_at > newest_ts:
+                        newest_ts = settled_at
                 skipped_unclassified += 1
                 continue
 
@@ -1318,14 +1378,21 @@ def run_sats(config, state, existing_boost_hashes):
             # Advance the cursor past them but don't emit a row.
             if info["source"] == "fountain_stream":
                 skipped_fountain_strm += 1
+                seen_ts.append(settled_at)
                 if newest_ts is None or settled_at > newest_ts:
                     newest_ts = settled_at
+                continue
+
+            why_held = hold_reason(info, settled_at)
+            if why_held:
+                held.append((settled_at, payment_hash, why_held))
                 continue
 
             new_rows.append(info_to_row(info))
             if payment_hash:
                 existing_boost_hashes.add(payment_hash)
 
+            seen_ts.append(settled_at)
             if newest_ts is None or settled_at > newest_ts:
                 newest_ts = settled_at
 
@@ -1338,9 +1405,18 @@ def run_sats(config, state, existing_boost_hashes):
 
     persist_cache(cache)
 
+    if held:
+        print(f"  Held for the next run ({len(held)}); the cursor stays behind the earliest:")
+        for ts, ph, why in sorted(held):
+            print(f"    {ts} {ph[:12]}... {why}")
+    newest_ts = cursor_behind_held(newest_ts, seen_ts, [h[0] for h in held],
+                                   state.get("last_processed"))
+
     stats = {
         "new_boost_rows":         len(new_rows),
+        "held":                   len(held),
         "skipped_dup":            skipped_dup,
+        "skipped_refused":        skipped_refused,
         "skipped_unclassified":   skipped_unclassified,
         "skipped_fountain_strm":  skipped_fountain_strm,
         "keysend_stream_txs":     len(keysend_stream_txs),
@@ -2462,6 +2538,8 @@ def main():
     print(f"  Keysend stream txs collected:    {sats_stats['keysend_stream_txs']}")
     print(f"  Castamatic stream txs collected: {sats_stats['castamatic_stream_txs']}")
     print(f"  Non-LB txs (unclassified):       {sats_stats['skipped_unclassified']}")
+    print(f"  Refused before, skipped:         {sats_stats.get('skipped_refused', 0)}")
+    print(f"  Held for the next run:           {sats_stats.get('held', 0)}")
 
     all_boost_rows = existing_boost_rows + new_boost_rows
     # After run_sats, so an id learned off this run's Fountain boost applies now.
