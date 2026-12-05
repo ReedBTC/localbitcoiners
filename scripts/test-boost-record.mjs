@@ -205,6 +205,18 @@ ok('a Fountain note with a different comment is refused; other apps and messagel
   assert.equal(donorEventProblem(parseWallRecord(rec), SENDER_HEX), null)
 })
 
+ok('a comment that is one quoted note is the comment, not a trailer', () => {
+  // A 2026-04-21 Ep. 7 boost: the booster's whole comment is a kind-1 nevent;
+  // Fountain's note is that nevent, then its episode URL and zap receipt.
+  const quoted = 'nevent1qqsg20zfr92za2gcvgd3unecuevfcznm4wke007eucelvz4xrfnfuaqpz4mhxue69uhhyetvv9ujuerpd46hxtnfduhsygpyvpfvx7yzlqwun6esyvjk58hxdqpylpy569ph7w5n4y3pujeazcpsgqqqqqqs0pf7qw'
+  assert.equal(neventKind(quoted), 1)
+  const note = donorEvent({ content: quoted + '\n\nhttps://fountain.fm/episode/D1Z2\n\nnostr:' + ZAP_NEVENT })
+  assert.equal(normalizeComment(quoted), quoted)
+  assert.equal(donorEventProblem(parseWallRecord(record({ donor_event: note, message: quoted })), SENDER_HEX), null)
+  // A bare zap receipt is still the trailer (BoostMeBitch's form).
+  assert.equal(normalizeComment('Bullish nostr:' + ZAP_NEVENT), 'Bullish')
+})
+
 console.log('metaStripParts')
 ok('sats · app · episode', () => {
   assert.deepEqual(metaStripParts(parseWallRecord(record({ sats: 2100 }))), ['⚡ 2,100 sats', 'via Fountain', 'Ep. 32'])

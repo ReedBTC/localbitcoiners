@@ -226,6 +226,7 @@ const FOUNTAIN_TRAILER_RE = new RegExp('\\s*(?:' + FOUNTAIN_URL_SRC + '\\s+)?' +
 // For comparing a comment with the ledger message: the URL, the nevent, or
 // both, in any form the ledger or Fountain has written them. Kind unchecked.
 const COMMENT_TRAILER_RE = new RegExp('(?:\\s*' + FOUNTAIN_URL_SRC + ')?(?:\\s*' + NEVENT_SRC + ')?\\s*$', 'i')
+const FOUNTAIN_URL_RE = new RegExp(FOUNTAIN_URL_SRC, 'i')
 
 const BECH32_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
 
@@ -314,7 +315,17 @@ export function normalizeComment(text) {
   t = t.replace(/\\n/g, ' ')
   // Fountain's trailer in either form: the episode URL alone, or the URL
   // followed by the nevent (older ledger rows kept it too), or a bare nevent.
-  t = t.replace(COMMENT_TRAILER_RE, '')
+  // A bare nevent that decodes to a kind other than a zap receipt is not a
+  // trailer but the booster's own words: someone who quoted a note as the
+  // whole comment (a 2026-04-21 Ep. 7 boost) keeps it on both sides, or the
+  // message folds to nothing while the note does not, and the note is
+  // refused. A bare nevent with no kind TLV is still taken as the trailer.
+  const m = t.match(COMMENT_TRAILER_RE)
+  if (m && m[0]) {
+    const bare = Boolean(m[1]) && !FOUNTAIN_URL_RE.test(m[0])
+    const kind = bare ? neventKind(m[1]) : null
+    if (!(bare && kind !== null && kind !== 9735)) t = t.slice(0, m.index)
+  }
   return t.replace(/\s+/g, ' ').trim()
 }
 
