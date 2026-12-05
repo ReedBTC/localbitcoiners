@@ -88,10 +88,15 @@ export function wallRecordKind(rec) {
     return typeof donor.id === 'string' && donor.kind === 1 ? 'donor' : null
   }
   if (rec.ledger_only !== true) return null
-  if (typeof rec.payment_hash !== 'string' || !rec.payment_hash) return null
-  if (!Number.isFinite(rec.sats) || rec.sats <= 0) return null
-  if (!Number.isFinite(Date.parse(rec.settled_at || ''))) return null
-  return 'ledger'
+  return hasLedgerFields(rec) ? 'ledger' : null
+}
+
+// What a card drawn from the ledger needs: a payment hash, sats and a
+// settled time.
+function hasLedgerFields(rec) {
+  return typeof rec.payment_hash === 'string' && Boolean(rec.payment_hash)
+    && Number.isFinite(rec.sats) && rec.sats > 0
+    && Number.isFinite(Date.parse(rec.settled_at || ''))
 }
 
 export function cardIdOf(rec) {
@@ -123,10 +128,17 @@ export function ledgerMessageText(message) {
 // ledger names an npub (decoded by the caller, which owns nostr-tools), so
 // the author row resolves their profile like any other card; '' otherwise,
 // and the card prints the typed name.
+//
+// It is also the card of a 'donor' record whose note the page refuses (a bad
+// signature, a signer other than the sender, a comment that is another
+// boost's): the payment is still ours, so the boost keeps a card, drawn from
+// the ledger, with the "ph:" id. A show record never gets one; its show note
+// is the fallback.
 export function ledgerCardOf(rec, senderPubkeyHex) {
-  if (wallRecordKind(rec) !== 'ledger') return null
+  const kind = wallRecordKind(rec)
+  if ((kind !== 'ledger' && kind !== 'donor') || !hasLedgerFields(rec)) return null
   return {
-    id: cardIdOf(rec),
+    id: LEDGER_CARD_PREFIX + rec.payment_hash.toLowerCase(),
     kind: 1,
     pubkey: HEX64_RE.test(senderPubkeyHex || '') ? senderPubkeyHex.toLowerCase() : '',
     created_at: Math.floor(Date.parse(rec.settled_at) / 1000),
@@ -319,12 +331,16 @@ export function normalizeComment(text) {
   // trailer but the booster's own words: someone who quoted a note as the
   // whole comment (a 2026-04-21 Ep. 7 boost) keeps it on both sides, or the
   // message folds to nothing while the note does not, and the note is
-  // refused. A bare nevent with no kind TLV is still taken as the trailer.
+  // refused. A bare nevent with no kind TLV is kept too, as
+  // stripFountainTrailer keeps it on the note: the note's trailer is the URL
+  // and the receipt AFTER the comment, so a kindless nevent ending the
+  // comment survives there, and stripping it here alone was a mismatch (the
+  // bots' donor_text keeps it as well). Only a kind-9735 receipt is a bare
+  // trailer.
   const m = t.match(COMMENT_TRAILER_RE)
   if (m && m[0]) {
     const bare = Boolean(m[1]) && !FOUNTAIN_URL_RE.test(m[0])
-    const kind = bare ? neventKind(m[1]) : null
-    if (!(bare && kind !== null && kind !== 9735)) t = t.slice(0, m.index)
+    if (!bare || neventKind(m[1]) === 9735) t = t.slice(0, m.index)
   }
   return t.replace(/\s+/g, ' ').trim()
 }

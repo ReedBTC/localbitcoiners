@@ -31,7 +31,6 @@ import {
   wallRecordKind,
   cardIdOf,
   ledgerCardOf,
-  isLedgerCard,
 } from '/assets/js/boost-record.js'
 import { metaRowOf } from '/assets/js/boost-card-meta.js'
 // The site-wide person-click rule (supporters wall, stats lists, the feeds):
@@ -817,7 +816,12 @@ async function fetchProfilesFromRelays(pubkeys, relays) {
 // is verified here; the proxy is transport. What each kind of record must
 // pass is listed at fetchThreadFromBoostWall.
 const BOOST_WALL_URL = '/api/boost-wall'
-const BOOST_WALL_TIMEOUT_MS = 8000
+// ⚠️ Longer than the proxy's own upstream timeouts (FETCH_TIMEOUT_MS +
+// PREVIEW_TIMEOUT_MS in functions/api/boost-wall.js): when the VPS is down
+// the proxy waits those out before it serves the last good copy, and a page
+// that gave up first would show its error instead. It also covers reading
+// the ~2 MB body, which on a slow phone connection takes seconds.
+const BOOST_WALL_TIMEOUT_MS = 15000
 
 // Payment context by CARD id (boost-record.js#cardIdOf: the show note's id,
 // else the donor note's, else "ph:<payment_hash>"). The megathread's notes
@@ -883,11 +887,15 @@ async function verifyEventsChunked(events, chunkSize = 40) {
 //   donor   the note signed by the npub the record names, plus the same
 //           checks as a donor note on a show record. There is no show note
 //           to fall back on, so a record that names no sender, or a note
-//           that fails, is no card at all.
+//           that fails, gets a ledger card instead (the payment is ours);
+//           nothing when it lacks the ledger's fields.
 //   ledger  `ledger_only` with a payment hash, settled time and sats. There
 //           is nothing to verify; the ledger is our own.
-// A donor or ledger record for a payment a show record already covers, or
-// for a donor note a show record already shows, is a duplicate and dropped.
+// A record for a payment another card already covers, or for a donor note a
+// show record already carries, is a duplicate and dropped. Only a note that
+// passed its signature check covers anything, so every signature is checked
+// first; and the megathread's records are taken first, so a payment carried
+// both as a reply and as a standalone keeps its megathread card.
 async function fetchThreadFromBoostWall(rootId) {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), BOOST_WALL_TIMEOUT_MS)
@@ -897,79 +905,93 @@ async function fetchThreadFromBoostWall(rootId) {
     const records = await resp.json()
     if (!Array.isArray(records) || records.length === 0) return null
 
-    const threadEvents = []
-    const showCards = []
-    const meta = new Map()
-    const paidFor = new Set()    // payment hashes a show record covers
-    const donorShown = new Set() // donor note ids a show record carries
-    const rest = []
+    const thread = []      // [event, parsed record]: the megathread
+    const standalone = []  // [event, parsed record]: the show key's, outside it
+    const rest = []        // [kind, record, parsed record]: donor and ledger
     for (const rec of records) {
       const kind = wallRecordKind(rec)
       if (!kind) continue
-      if (kind !== 'show') { rest.push([kind, rec]); continue }
+      if (kind !== 'show') { rest.push([kind, rec, parseWallRecord(rec)]); continue }
       const ev = rec.event
-      const inThread = ev.id === rootId || eventReferencesRoot(ev, rootId)
-      if (!inThread && String(ev.pubkey || '').toLowerCase() !== SHOW_PUBKEY) continue
-      ;(inThread ? threadEvents : showCards).push(ev)
-      const m = parseWallRecord(rec)
-      // A donor note is shown as if it came off the booster's own feed, so
-      // it is held to the same bar as the show note (signature, below) plus
-      // one more: the signer must be the sender the payment record names.
-      // Failing either drops the donor note, never the record — the show
-      // note still renders, exactly as before lb-v86.
+      if (ev.id === rootId || eventReferencesRoot(ev, rootId)) thread.push([ev, parseWallRecord(rec)])
+      else if (String(ev.pubkey || '').toLowerCase() === SHOW_PUBKEY) standalone.push([ev, parseWallRecord(rec)])
+    }
+
+    const donorNotes = []
+    for (const [, m] of [...thread, ...standalone]) if (m.donorEvent) donorNotes.push(m.donorEvent)
+    for (const [, , m] of rest) if (m.donorEvent) donorNotes.push(m.donorEvent)
+    const [signed, donorSigned] = await Promise.all([
+      verifyEventsChunked([...thread, ...standalone].map(([ev]) => ev)),
+      verifyEventsChunked(donorNotes),
+    ])
+    const signedIds = new Set(signed.map((ev) => ev.id))
+    const donorOk = new Set(donorSigned.map((ev) => ev.id))
+    // A donor note is shown as if it came off the booster's own feed, so it
+    // is held to the same bar as the show note (its signature) plus the
+    // record's checks: the signer must be the sender the payment record
+    // names, and a Fountain note must carry the record's comment.
+    const donorPasses = (m, senderHex) =>
+      donorOk.has(m.donorEvent.id) && !donorEventProblem(m, senderHex)
+
+    const meta = new Map()
+    const paidFor = new Set()    // payment hashes a card already covers
+    const donorShown = new Set() // donor note ids a show record carries
+    const take = (id, m) => {
+      meta.set(id, m)
+      if (m.paymentHash) paidFor.add(m.paymentHash.toLowerCase())
+    }
+    // A show record's donor note that fails is dropped, never the record:
+    // the show note still renders, exactly as before lb-v86.
+    const takeShow = (ev, m) => {
       if (m.donorEvent) {
         donorShown.add(m.donorEvent.id)
         const senderHex = m.senderNpub ? npubToHex(m.senderNpub) : null
-        if (donorEventProblem(m, senderHex)) m.donorEvent = null
+        if (!donorPasses(m, senderHex)) m.donorEvent = null
       }
-      meta.set(ev.id, m)
-      if (m.paymentHash) paidFor.add(m.paymentHash.toLowerCase())
+      take(ev.id, m)
+    }
+    const notes = []
+    for (const [ev, m] of thread) {
+      if (!signedIds.has(ev.id)) continue
+      notes.push(ev)
+      takeShow(ev, m)
+    }
+    // No root means buildThread would return nothing renderable. Treat a
+    // rootless file as a failed fetch rather than as an empty wall.
+    if (!notes.some((ev) => ev.id === rootId)) return null
+
+    const covered = (m) => Boolean(m.paymentHash) && paidFor.has(m.paymentHash.toLowerCase())
+    const showCards = []
+    for (const [ev, m] of standalone) {
+      if (!signedIds.has(ev.id) || meta.has(ev.id) || covered(m)) continue
+      showCards.push(ev)
+      takeShow(ev, m)
     }
 
     const donorCards = []
     const ledgerCards = []
-    for (const [kind, rec] of rest) {
-      const m = parseWallRecord(rec)
+    for (const [kind, rec, m] of rest) {
       const id = cardIdOf(rec)
-      if (meta.has(id) || donorShown.has(id)) continue
-      if (m.paymentHash && paidFor.has(m.paymentHash.toLowerCase())) continue
+      if (meta.has(id) || donorShown.has(id) || covered(m)) continue
+      // A hidden donor note hides its boost, ledger fallback included.
+      if (EXCLUDED_NOTE_IDS.has(id)) continue
       const senderHex = m.senderNpub ? npubToHex(m.senderNpub) : null
-      if (kind === 'donor') {
-        if (!senderHex || donorEventProblem(m, senderHex)) continue
+      if (kind === 'donor' && senderHex && donorPasses(m, senderHex)) {
         donorCards.push(m.donorEvent)
-      } else {
-        ledgerCards.push(ledgerCardOf(rec, senderHex))
+        take(id, m)
+        continue
       }
-      meta.set(id, m)
-      if (m.paymentHash) paidFor.add(m.paymentHash.toLowerCase())
+      const card = ledgerCardOf(rec, senderHex)
+      if (!card || meta.has(card.id)) continue
+      ledgerCards.push(card)
+      take(card.id, { ...m, donorEvent: null, ledgerOnly: true })
     }
-
-    const donorCandidates = []
-    for (const m of meta.values()) if (m.donorEvent) donorCandidates.push(m.donorEvent)
-
-    const [signed, donorSigned] = await Promise.all([
-      verifyEventsChunked([...threadEvents, ...showCards]),
-      verifyEventsChunked(donorCandidates),
-    ])
-    const signedIds = new Set(signed.map((ev) => ev.id))
-    const donorOk = new Set(donorSigned.map((ev) => ev.id))
-    for (const m of meta.values()) {
-      if (m.donorEvent && !donorOk.has(m.donorEvent.id)) m.donorEvent = null
-    }
-    const notes = threadEvents.filter((ev) => signedIds.has(ev.id))
-    // No root means buildThread would return nothing renderable. Treat a
-    // rootless file as a failed fetch rather than as an empty wall.
-    if (!notes.some((ev) => ev.id === rootId)) return null
 
     // The megathread's events meet EXCLUDED_NOTE_IDS in buildThread; these
     // meet it here, by card id or by the donor note they show.
     const hidden = (ev) => EXCLUDED_NOTE_IDS.has(ev.id)
       || EXCLUDED_NOTE_IDS.has(meta.get(ev.id)?.donorEvent?.id)
-    const cards = [
-      ...showCards.filter((ev) => signedIds.has(ev.id)),
-      ...donorCards.filter((ev) => donorOk.has(ev.id)),
-      ...ledgerCards,
-    ].filter((ev) => !hidden(ev))
+    const cards = [...showCards, ...donorCards, ...ledgerCards].filter((ev) => !hidden(ev))
     return { notes, cards, meta }
   } catch {
     return null
@@ -1005,7 +1027,7 @@ export function renderNoteCard(ev, { isRoot = false, hideEpisode = false } = {})
   const meta = boostMetaById.get(ev.id) || null
   const shown = displayEventOf(ev, meta)
   const donor = isDonorCard(meta)
-  const ledger = isLedgerCard(meta) || ev.ledgerOnly === true
+  const ledger = ev.ledgerOnly === true
   const profile = shown.pubkey ? profileCache.get(shown.pubkey) : null
   const card = document.createElement('article')
   card.className = 'note-card' + (isRoot ? ' is-root' : '') + (donor ? ' is-donor' : '') + (ledger ? ' is-ledger' : '')

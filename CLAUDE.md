@@ -349,9 +349,15 @@ that fail silently if missed:
 - **What each kind must pass.** A show record outside the thread must be
   signed by the show key. A donor-only record needs a non-blank
   `sender_npub` the note is signed by, plus the donor checks of the section
-  below; with no show note to fall back on, a failure is no card at all. A
-  donor or ledger record for a payment hash a show record already covers,
-  or for a donor note a show record carries, is dropped as a duplicate.
+  below; a failure there gets a LEDGER card for the payment instead (the
+  payment is ours; `ledgerCardOf` takes a donor record), and no card only
+  when the record lacks a payment hash, sats or settled time. Hiding the
+  donor note's id hides the fallback too. Every signature is checked BEFORE
+  duplicates are dropped, so only a note that renders covers its payment:
+  a record for a payment hash a rendered card already covers, or for a
+  donor note a show record carries, is a duplicate. The megathread's
+  records go first, so a payment carried both as a reply and as a
+  standalone keeps one card, the reply.
 - **A ledger card is not a Nostr event.** `ledgerCardOf` builds a stand-in
   (`ledgerOnly: true`, the sender's pubkey when the ledger names an npub,
   else `''` and the typed name, "A Local Bitcoiner" when blank). It gets no
@@ -363,8 +369,18 @@ that fail silently if missed:
   last good file in the Cache API (30 days, per data centre, `X-Boost-Wall:
   stale` when served) and a page shows its error only when even that is
   missing. The Primal thread_view fetch and the relay thread query are gone.
+  Two rules keep the copy useful (the Coordinator's review, 2026-12-05):
+  **the page's timeout (15 s, `BOOST_WALL_TIMEOUT_MS`) must stay longer
+  than the proxy's upstream timeouts** (5 s, plus 2.5 s for the preview
+  file on a preview host), since relay.mynostr.app is not behind
+  Cloudflare and a dead VPS hangs to the abort; and a body is the wall
+  only when it starts with `[`, ends with `]` and is at least 64 KB
+  (`looksLikeWall`), so a cut-off or empty file is served as a failure and
+  never saved over the copy. The copy is rewritten only when the
+  upstream's Last-Modified changes.
 - **A new wall format can be previewed.** Every host but the production
-  site (branch previews, local wrangler) serves
+  site (`localbitcoiners.com`, `www.`, and the project's own
+  `localbitcoiners.pages.dev`; so branch previews and local wrangler) serves
   `relay.mynostr.app/boost_wall_preview.json` when the bots publish one
   (`X-Boost-Wall: preview`), and falls back to the real file when it is
   missing or older than 14 days. Production never reads it. The bots should

@@ -14,11 +14,20 @@
  */
 const BOOST_WALL_URL = "https://relay.mynostr.app/boost_wall.json";
 
-// Bound the upstream fetch: 10s wall-clock, 10 MB body cap. Same rationale
-// as rss.js — an unbounded fetch could pin the Pages Function's CPU/memory
-// budget. The file is ~640 KB at ~400 notes and grows by ~1,500 notes a year,
-// so the cap leaves years of headroom.
-const FETCH_TIMEOUT_MS = 10_000;
+// Bound the upstream fetch: 10 MB body cap, same rationale as rss.js (an
+// unbounded fetch could pin the Pages Function's CPU/memory budget). The file
+// is ~2 MB at ~775 records and grows by a few hundred records a year, so the
+// cap leaves years of headroom.
+//
+// ⚠️ The timeouts are shorter than the page's own (BOOST_WALL_TIMEOUT_MS in
+// boosts-thread.js, 15 s), and must stay so: the last good copy below exists
+// for the VPS being down, and relay.mynostr.app is not behind Cloudflare, so a
+// dead VPS is a fetch that hangs to its abort. A page that gives up first
+// shows its error while the copy is still on its way. On a preview host the
+// preview file is tried first, one fetch after the other, so the worst case
+// is PREVIEW_TIMEOUT_MS + FETCH_TIMEOUT_MS + a cache read.
+const FETCH_TIMEOUT_MS = 5_000;
+const PREVIEW_TIMEOUT_MS = 2_500;
 const RESPONSE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
 // Exact-match origin allowlist — mirrors rss.js. `startsWith` checks let
@@ -33,9 +42,17 @@ const ALLOWED_ORIGINS = new Set([
 ]);
 
 // The file is a JSON array of records. Anything that doesn't start with `[`
-// after whitespace is not the boost wall, whatever status code carried it.
-function looksLikeJsonArray(text) {
-  return typeof text === "string" && text.trimStart().startsWith("[");
+// after whitespace is not the boost wall, whatever status code carried it;
+// one that does not also end with `]` was cut off on the way, and one under
+// WALL_MIN_BYTES is not the wall either (`[]`, a stub). Such a body is a
+// failed upstream: the last good copy is served instead, and it is never
+// saved over that copy. A shape check, not a parse: parsing ~2 MB in the
+// Function to re-serialize it would be wasted CPU.
+const WALL_MIN_BYTES = 64 * 1024;
+function looksLikeWall(text) {
+  if (typeof text !== "string" || text.length < WALL_MIN_BYTES) return false;
+  const t = text.trim();
+  return t.startsWith("[") && t.endsWith("]");
 }
 
 function pickCorsOrigin(originHeader) {
@@ -57,6 +74,14 @@ function pickCorsOrigin(originHeader) {
 // failure still answers 502 as before.
 const LAST_GOOD_KEY = "https://localbitcoiners.com/__boost-wall-last-good";
 const LAST_GOOD_TTL_S = 30 * 24 * 3600;
+// The copy is ~2 MB, so it is written only when the file changed: the
+// upstream's Last-Modified rides on the copy as X-Upstream-Last-Modified, and
+// an isolate remembers what it last saw so most requests skip even the cache
+// lookup. With no Last-Modified, an isolate saves at most every 10 minutes.
+const LAST_MODIFIED_HEADER = "X-Upstream-Last-Modified";
+const SAVE_WITHOUT_STAMP_MS = 10 * 60 * 1000;
+let lastSavedStamp = null;
+let lastUnstampedSaveAt = 0;
 
 // A preview of a new wall format. When the bots change the file, they can put
 // a dry-run copy beside it as boost_wall_preview.json, and every host that is
@@ -65,9 +90,15 @@ const LAST_GOOD_TTL_S = 30 * 24 * 3600;
 // the change on his phone before either side ships. Production never reads
 // it. A copy older than PREVIEW_MAX_AGE_DAYS (by the upstream's Last-Modified)
 // is ignored, so one left behind after a cut-over cannot quietly stand in for
-// the real wall on later previews; the bots should still delete it.
+// the real wall on later previews; the bots should still delete it. The
+// project's own pages.dev name serves production and counts as production;
+// a branch or commit preview is a subdomain of it.
 const BOOST_WALL_PREVIEW_URL = "https://relay.mynostr.app/boost_wall_preview.json";
-const PRODUCTION_HOSTS = new Set(["localbitcoiners.com", "www.localbitcoiners.com"]);
+const PRODUCTION_HOSTS = new Set([
+  "localbitcoiners.com",
+  "www.localbitcoiners.com",
+  "localbitcoiners.pages.dev",
+]);
 const PREVIEW_MAX_AGE_DAYS = 14;
 
 function jsonResponse(body, corsHeaders, extra = {}) {
@@ -87,32 +118,48 @@ async function readLastGood() {
     const hit = await caches.default.match(LAST_GOOD_KEY);
     if (!hit) return null;
     const text = await hit.text();
-    return looksLikeJsonArray(text) ? text : null;
+    return looksLikeWall(text) ? text : null;
   } catch {
     return null;
   }
 }
 
-function saveLastGood(context, text) {
-  try {
-    const put = caches.default.put(
+// `text` has passed looksLikeWall (fetchUpstream returns nothing else).
+function saveLastGood(context, text, lastModified) {
+  const stamp = Number.isFinite(lastModified) ? String(lastModified) : null;
+  if (stamp && stamp === lastSavedStamp) return;
+  if (!stamp && Date.now() - lastUnstampedSaveAt < SAVE_WITHOUT_STAMP_MS) return;
+  const save = (async () => {
+    if (stamp) {
+      const hit = await caches.default.match(LAST_GOOD_KEY);
+      const same = hit && hit.headers.get(LAST_MODIFIED_HEADER) === stamp;
+      try { await hit?.body?.cancel(); } catch {}
+      if (same) {
+        lastSavedStamp = stamp;
+        return;
+      }
+    }
+    await caches.default.put(
       LAST_GOOD_KEY,
       new Response(text, {
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Cache-Control": `public, max-age=${LAST_GOOD_TTL_S}`,
+          ...(stamp ? { [LAST_MODIFIED_HEADER]: stamp } : {}),
         },
       }),
-    ).catch(() => {});
-    if (typeof context.waitUntil === "function") context.waitUntil(put);
-  } catch {}
+    );
+    if (stamp) lastSavedStamp = stamp;
+    else lastUnstampedSaveAt = Date.now();
+  })().catch(() => {});
+  if (typeof context.waitUntil === "function") context.waitUntil(save);
 }
 
 // The upstream read: { json, lastModified } on a good file, { error }
 // otherwise.
-async function fetchUpstream(url = BOOST_WALL_URL, cacheTtl = 300) {
+async function fetchUpstream(url = BOOST_WALL_URL, cacheTtl = 300, timeoutMs = FETCH_TIMEOUT_MS) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const resp = await fetch(url, {
       headers: { "User-Agent": "LocalBitcoiners-BoostWall-Proxy/1.0" },
@@ -127,9 +174,7 @@ async function fetchUpstream(url = BOOST_WALL_URL, cacheTtl = 300) {
     // hand the page a 200 with Content-Type: application/json containing
     // English prose, and the wall would silently render empty. Verified
     // against this exact URL before the bots started writing the file.
-    // `looksLikeJsonArray` is the guard; it is a shape check, not a full
-    // parse, since parsing the file in the Function just to re-serialize it
-    // would be wasted work.
+    // `looksLikeWall` is the guard.
 
     // Cheap pre-flight check on Content-Length. The streamed read below is
     // the real guard — a hostile/misbehaving upstream can omit or lie about
@@ -167,7 +212,7 @@ async function fetchUpstream(url = BOOST_WALL_URL, cacheTtl = 300) {
       for (const c of chunks) { buf.set(c, off); off += c.byteLength; }
       json = new TextDecoder("utf-8").decode(buf);
     }
-    if (!looksLikeJsonArray(json)) return { error: "Boost wall upstream did not return JSON" };
+    if (!looksLikeWall(json)) return { error: "Boost wall upstream did not return the wall" };
     return { json, lastModified };
   } catch (err) {
     return {
@@ -195,7 +240,7 @@ export async function onRequest(context) {
   let host = "";
   try { host = new URL(context.request.url).hostname; } catch {}
   if (!PRODUCTION_HOSTS.has(host)) {
-    const preview = await fetchUpstream(BOOST_WALL_PREVIEW_URL, 60);
+    const preview = await fetchUpstream(BOOST_WALL_PREVIEW_URL, 60, PREVIEW_TIMEOUT_MS);
     const fresh = Number.isFinite(preview.lastModified)
       && Date.now() - preview.lastModified < PREVIEW_MAX_AGE_DAYS * 86400_000;
     if (preview.json && fresh) {
@@ -206,9 +251,9 @@ export async function onRequest(context) {
     }
   }
 
-  const { json, error } = await fetchUpstream();
+  const { json, lastModified, error } = await fetchUpstream();
   if (json) {
-    saveLastGood(context, json);
+    saveLastGood(context, json, lastModified);
     return jsonResponse(json, corsHeaders);
   }
   const stale = await readLastGood();

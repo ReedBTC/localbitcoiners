@@ -216,6 +216,16 @@ ok('a comment that is one quoted note is the comment, not a trailer', () => {
   // A bare zap receipt is still the trailer (BoostMeBitch's form).
   assert.equal(normalizeComment('Bullish nostr:' + ZAP_NEVENT), 'Bullish')
 })
+ok('a quoted note with no kind ending the comment is kept on both sides', () => {
+  // The note's trailer is the URL and receipt after it, so the kindless
+  // nevent survives on the note; stripping it from the message alone was a
+  // mismatch (the Coordinator's 2026-12-05 review).
+  assert.equal(neventKind(NOTE_NEVENT), null)
+  const comment = 'Great show nostr:' + NOTE_NEVENT
+  assert.equal(normalizeComment(comment), comment)
+  const note = donorEvent({ content: comment + '\n\nhttps://fountain.fm/episode/D1Z2\n\nnostr:' + ZAP_NEVENT })
+  assert.equal(donorEventProblem(parseWallRecord(record({ donor_event: note, message: comment })), SENDER_HEX), null)
+})
 
 console.log('metaStripParts')
 ok('sats · app · episode', () => {
@@ -275,6 +285,16 @@ ok('a ledger card is the record’s message, settled time and sender', () => {
   assert.equal(ledgerCardOf(ledgerRecord(), null).pubkey, '')
   assert.equal(ledgerCardOf(ledgerRecord(), 'not-hex').pubkey, '')
   assert.equal(ledgerCardOf(record(), SENDER_HEX), null)
+})
+ok('a booster’s note the page refuses falls back to a ledger card; a show record never does', () => {
+  const rec = record({ donor_event: donorEvent() }); delete rec.event
+  const card = ledgerCardOf(rec, SENDER_HEX)
+  assert.equal(card.id, LEDGER_CARD_PREFIX + 'ph1')
+  assert.equal(card.ledgerOnly, true)
+  assert.equal(card.pubkey, SENDER_HEX)
+  const unpaid = record({ donor_event: donorEvent(), sats: 0 }); delete unpaid.event
+  assert.equal(ledgerCardOf(unpaid, SENDER_HEX), null)
+  assert.equal(ledgerCardOf(record({ donor_event: donorEvent() }), SENDER_HEX), null)
 })
 ok('a ledger card is timed and summed off the record like any other card', () => {
   const rec = ledgerRecord({ sats: 5000 })

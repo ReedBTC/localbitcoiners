@@ -585,9 +585,10 @@ img { display: block; max-width: 100%; }
 }
 
 /* ── Supporter listing (Streams) ──────────────────────────────────
-   Shared mini-card styling for the two ep-sats.js sections hydrated
-   from /data/sats.json. Both ship hidden and are revealed only when
-   the episode has the relevant rows. */
+   Mini-card styling for ep-sats.js's Streams section, hydrated from
+   /api/sats. It ships hidden and is revealed only when the episode has
+   stream rows. (The Pre-Nostr Boosts section that shared it is gone
+   since boost-wall-records; those boosts are cards on the wall.) */
 .ep-supporter-section { margin-top: 1.6rem; }
 .ep-supporter-heading {
   font-family: 'Playfair Display', Georgia, serif;
