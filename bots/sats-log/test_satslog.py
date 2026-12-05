@@ -267,10 +267,150 @@ def test_reconcile_episode_ids():
     check("idempotent", sl.reconcile_episode_ids(rows, idmap) == 0)
 
 
+def test_hold_unsettled_boosts():
+    """A boost the classifier could not settle waits for a later run. The
+    ledger keeps every row it has booked and never re-checks one, so booking a
+    `feed_unverified` Fountain boost at once (the old behaviour) put eighteen
+    Chad and Reeds boosts in this ledger; and a website leg whose kind 30078
+    was not on the relays yet was walked past for good."""
+    print("held boosts")
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+
+    def stamp(hours_ago):
+        return (now - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    check("unverified and fresh → held",
+          bool(sl.hold_reason({"feed_unverified": True, "episode_id": "X"}, stamp(1))))
+    check("unverified past the day → booked",
+          sl.hold_reason({"feed_unverified": True}, stamp(25)) is None)
+    check("verified → booked", sl.hold_reason({"feed_unverified": False}, stamp(1)) is None)
+    check("an unreadable stamp is never held",
+          sl.hold_reason({"feed_unverified": True}, "") is None)
+
+    def tx(ph, hours_ago):
+        return {"type": "incoming", "state": "settled", "appId": 4, "amount": 100_000,
+                "paymentHash": ph * 32, "settledAt": stamp(hours_ago),
+                "description": "x"}
+    A, B, C, D, E = (tx("aa", 5), tx("bb", 4), tx("cc", 3), tx("dd", 2), tx("ee", 30))
+    verdicts = {}
+    calls = []      # payments the classifier was asked about and did not refuse
+
+    def classify(t, cache=None):
+        v = verdicts.get(t["paymentHash"][:2], "boost")
+        if v == "no30078":
+            bf.mark_retry_later(cache, t["paymentHash"], "website leg with no kind 30078")
+            return None
+        if v == "none":
+            return None
+        if v == "other":
+            bf.record_unrouted(cache, t, "bolt11", "Fountain episode X belongs to another show")
+            return None
+        calls.append(t["paymentHash"][:2])
+        return {"source": "fountain_boost", "payment_hash": t["paymentHash"],
+                "feed_unverified": v == "unverified", "episode_id": "X"}
+
+    saved = (sl.fetch_page, sl.lnbits_source.build_comment_map, sl.persist_cache,
+             sl.classify_lb_tx, sl.info_to_row)
+    sl.lnbits_source.build_comment_map = lambda config: {}
+    sl.persist_cache = lambda cache: None
+    sl.classify_lb_tx = classify
+    sl.info_to_row = lambda info: {"payment_hash": info["payment_hash"]}
+    prior = stamp(40)
+
+    def run(page, known=(), refused=None, cursor=None):
+        sl.fetch_page = lambda config, limit, offset: (page, len(page))
+        rows, _, _, cursor, stats = sl.run_sats(
+            {}, {"last_processed": cursor or prior}, set(known),
+            refused=set() if refused is None else refused)
+        return [r["payment_hash"][:2] for r in rows], cursor, stats
+
+    try:
+        page = [D, C, B, A]                       # Alby pages newest first
+        verdicts.clear()
+        rows, cursor, stats = run(page)
+        check("nothing held → every row, cursor at the newest",
+              sorted(rows) == ["aa", "bb", "cc", "dd"] and cursor == D["settledAt"]
+              and stats["held"] == 0)
+
+        verdicts.update(cc="unverified")
+        rows, cursor, stats = run(page)
+        check("an unverified boost is not booked", "cc" not in rows and stats["held"] == 1)
+        check("…the boosts around it still are", sorted(rows) == ["aa", "bb", "dd"])
+        check("…and the cursor stops at the last boost before it", cursor == B["settledAt"])
+
+        # The next run starts from that cursor with dd already in the file.
+        verdicts.clear()
+        sl.fetch_page = lambda config, limit, offset: (page, len(page))
+        rows, _, _, cursor2, _ = sl.run_sats({}, {"last_processed": cursor},
+                                             {D["paymentHash"]}, refused=set())
+        check("next run, page readable: the held boost is booked, once, and nothing twice",
+              [r["payment_hash"][:2] for r in rows] == ["cc"] and cursor2 == D["settledAt"])
+
+        verdicts.clear(); verdicts.update(aa="unverified")
+        rows, cursor, _ = run(page)
+        check("held first in the batch → the cursor does not move", cursor == prior)
+
+        verdicts.clear(); verdicts.update(ee="unverified")
+        rows, cursor, stats = run([D, E])
+        check("unverified for over a day → booked, nothing held",
+              sorted(rows) == ["dd", "ee"] and stats["held"] == 0)
+
+        verdicts.clear(); verdicts.update(bb="no30078")
+        rows, cursor, stats = run(page)
+        check("a website leg with no 30078 is held, not counted as a non-boost",
+              stats["held"] == 1 and stats["skipped_unclassified"] == 0
+              and cursor == A["settledAt"])
+
+        verdicts.clear(); verdicts.update(bb="none")
+        rows, cursor, stats = run(page)
+        check("an ordinary payment is still walked past",
+              stats["held"] == 0 and stats["skipped_unclassified"] == 1
+              and cursor == D["settledAt"])
+
+        # A refusal is final. The newest payment, refused, used to be asked
+        # about on every run until a newer boost arrived; the one run on which
+        # its page could not be read booked it (eight Chad and Reeds Fountain
+        # boosts, each already in unrouted.csv when it was booked).
+        verdicts.clear(); verdicts.update(dd="other")
+        rows, cursor, stats = run(page)
+        check("a refused payment is not booked", sorted(rows) == ["aa", "bb", "cc"])
+        check("…and the cursor moves past it", cursor == D["settledAt"])
+        check("…with its record for unrouted.csv",
+              [r["payment_hash"] for r in stats["unrouted"]] == [D["paymentHash"]])
+
+        # The lottery itself: the cursor is still behind the refused payment
+        # (the pre-fix state on disk) and this time the page read fails.
+        verdicts.clear(); verdicts.update(dd="unverified"); calls.clear()
+        rows, cursor, stats = run([D, E], known={E["paymentHash"]},
+                                  refused={D["paymentHash"]})
+        check("on file as refused → never classified again",
+              "dd" not in calls and rows == [] and stats["held"] == 0
+              and stats["skipped_refused"] == 1)
+        check("…and the cursor moves past it", cursor == D["settledAt"])
+
+        old_refusal = tx("ff", 30)                 # past the 24 h hold
+        verdicts.clear(); verdicts.update(ff="unverified"); calls.clear()
+        rows, cursor, stats = run([old_refusal], refused={old_refusal["paymentHash"]})
+        check("…however old: the hold running out does not book it", rows == [] and not calls)
+
+        check("unrouted.csv is the file both bots read",
+              bf.UNROUTED_FILE.resolve() == sl.UNROUTED_CSV.resolve())
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "unrouted.csv"
+            check("no log yet → nothing refused", bf.load_refused_hashes(f) == set())
+            f.write_text("settled_at,payment_hash,reason\n2026-11-02T02:47:09Z,abc,x\n,,blank\n")
+            check("the log's hashes are read", bf.load_refused_hashes(f) == {"abc"})
+    finally:
+        (sl.fetch_page, sl.lnbits_source.build_comment_map, sl.persist_cache,
+         sl.classify_lb_tx, sl.info_to_row) = saved
+
+
 def main():
     for t in (test_stream_gate, test_write_unrouted, test_channel_block_bucket_map,
               test_website_override_mirror, test_hub_guard,
-              test_reconcile_episode_ids):
+              test_reconcile_episode_ids, test_hold_unsettled_boosts):
         t()
         print()
     if FAILURES:

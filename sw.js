@@ -286,7 +286,11 @@
 // message and the boost cards play it (voice-player.js). The widget bundle,
 // link-preview.js, note-media.js and boosts-thread.css are cached; the
 // worklet, worker and vendored lamejs are new.
-const VERSION = 'lb-v107';
+// lb-v108 (2026-12-03): seven Chad and Reeds payments misfiled as LB boosts
+// are hidden (EXCLUDED_NOTE_IDS). boosts-thread.js is cached.
+// lb-v109 (2026-12-05): voice boosts (the lb-v107 entry above) reached main
+// after lb-v108, so they ship under this number.
+const VERSION = 'lb-v109';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

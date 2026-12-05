@@ -93,12 +93,13 @@ LB = Feed(
     slug="localbitcoiners",
     title="Local Bitcoiners",
     guid="56fbb1aa-da79-5e4b-bebc-3b934ab8914c",
-    feed_id="7683299",                     # Podcast Index byfeedid
-    # PI's second entry for the show: it indexed the Podhome URL as a new feed
-    # (2026-11-25) instead of following the 301. Apps resolving the show
-    # through it send feedId 8129640, and an unlisted id votes OTHER in
-    # feed_verdict, which drops an LB boost as another show's.
-    feed_ids=frozenset({"8129640"}),
+    feed_id="8129640",                     # Podcast Index byfeedid
+    # PI indexed the Podhome URL as a new feed (2026-11-25) and merged the
+    # original entry into it on 2026-12-02; byfeedid=7683299 now returns the
+    # 8129640 record. Boosts sent before the merge, and apps that cached the
+    # id, still carry 7683299, and an unlisted id votes OTHER in feed_verdict,
+    # which drops an LB boost as another show's. Keep both for good.
+    feed_ids=frozenset({"7683299"}),
     # Hosted on Podhome since 2026-11-25. The Fountain-hosted URL 301s here
     # until Reed cancels Fountain hosting (2026-12-09) and stays in feed_urls
     # for good: apps and Podcast Index carried it in every boostagram before
@@ -170,10 +171,11 @@ FEEDS = {f.slug: f for f in (LB, CHAD_AND_REEDS, BOWL_AFTER_BOWL)}
 # Real-world finding (surveyed off the live node): keysend boostagrams carry NO
 # podcast:guid. The signals that DO appear are `feedId`, feed `url`, and the
 # `podcast` title — and none is populated by every app (LB boosts show
-# feedId=7683299 from some apps but 0 from others; url present from some, empty
-# from others; only the title is near-universal). So identity is a multi-signal
-# bundle and the verdict treats a missing/placeholder signal as ABSENT, never as
-# a mismatch. `guid` is kept for forward-compat even though few apps send it.
+# feedId=7683299, 8129640 since PI's 2026-12-02 merge, from some apps but 0
+# from others; url present from some, empty from others; only the title is
+# near-universal). So identity is a multi-signal bundle and the verdict treats
+# a missing/placeholder signal as ABSENT, never as a mismatch. `guid` is kept
+# for forward-compat even though few apps send it.
 
 FEED_MATCH  = "match"    # a present signal positively names the target feed
 FEED_OTHER  = "other"    # a present signal positively names a DIFFERENT feed

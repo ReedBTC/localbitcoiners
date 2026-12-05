@@ -16,6 +16,7 @@ for the full shape) so downstream bots can aggregate without re-doing source
 detection. `build_note_from_tx` is preserved as a thin wrapper for the boost
 publisher and top-boosts regen path."""
 
+import csv
 import html
 import json
 import re
@@ -24,7 +25,7 @@ import time
 import bech32
 import requests
 import websocket
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -133,7 +134,8 @@ LB_SHOW_URL   = f"https://fountain.fm/show/{LB_SHOW_ID}"
 # the note with the show / episode. See build_podcast_guid_tags.
 LB_FEED_GUID  = LB.guid
 
-# Podcast Index feed id for the Local Bitcoiners feed (byfeedid=7683299).
+# Podcast Index feed id for the Local Bitcoiners feed (byfeedid=8129640;
+# the pre-merge id 7683299 is accepted too, see LB.feed_ids in feeds.py).
 # The most spoof-resistant of the feed-identity signals a boostagram carries.
 # Confirmed against the PI API alongside LB_FEED_GUID / RSS_FEED. See
 # LB_FEED_IDENTITY and feed_verdict for how these gate incoming boosts.
@@ -145,6 +147,20 @@ LB_FEED_ID    = LB.feed_id
 # a real test boost's dry-run JSON and confirming the format. Other sources
 # (Fountain BOLT11, keysend) are unaffected.
 WEBSITE_DRY_RUN = False
+
+# How long a bot keeps its cursor behind a payment the classifier could not
+# finish (mark_retry_later). A website leg's kind 30078 is presigned and
+# published by the donor's browser at pay time, so six hours covers a relay
+# outage; past it the payment is let go and the wall audit is the backstop.
+WEBSITE_30078_RETRY_SEC = 6 * 3600
+
+# How long the ledger waits on a boost whose show could not be confirmed
+# (info["feed_unverified"]: a Fountain episode page that could not be read, a
+# Castamatic or Tardbox boost that names no feed and no LB episode). Same
+# bound as the publisher's defer. The ledger keeps every row it has booked and never asks
+# again, so booking on uncertainty put eighteen Chad and Reeds boosts in the
+# Local Bitcoiners ledger between 2026-07 and 2026-11.
+FEED_UNVERIFIED_HOLD_SEC = 24 * 3600
 
 def load_published_events():
     if PUBLISHED_EVENTS_FILE.exists():
@@ -659,7 +675,55 @@ def make_cache():
         "castamatic_boosts":     {},    # boost url -> Castamatic JSON metadata
         "tardbox_boosts":        {},    # boost url -> parsed Tardbox HTML fields
         "unrouted":              [],    # boost-shaped payments no feed claimed (see record_unrouted)
+        "retry_later":           {},    # payment hash -> why the classifier could not finish (see mark_retry_later)
     }
+
+def mark_retry_later(cache, payment_hash, reason):
+    """Record that `payment_hash` could not be classified for a reason that
+    time may cure (today: a website leg whose kind 30078 no relay returns
+    yet). The classifier still returns None; the bots read this to keep their
+    cursor behind the payment instead of walking past it for good. Before
+    2026-12-03 a later boost moved the cursor on and the payment was never
+    looked at again, by the publisher or by the ledger."""
+    if cache is not None and payment_hash:
+        cache.setdefault("retry_later", {})[payment_hash] = reason
+
+
+def should_retry_later(cache, payment_hash, settled_at, window_sec, now=None):
+    """True while a payment the classifier marked with mark_retry_later is
+    younger than `window_sec`. Past the window the bots let it go, so one
+    payment that never resolves cannot pin a cursor forever."""
+    if not payment_hash or payment_hash not in ((cache or {}).get("retry_later") or {}):
+        return False
+    return tx_age_sec(settled_at, now) < window_sec
+
+
+def tx_age_sec(settled_at, now=None):
+    """Seconds since an Alby `settledAt`. An unreadable stamp reads as very
+    old, so nothing is held on its account."""
+    try:
+        then = datetime.fromisoformat((settled_at or "").replace("Z", "+00:00"))
+    except Exception:
+        return 99999999
+    now = now or datetime.now(timezone.utc)
+    return (now - then).total_seconds()
+
+
+def cursor_behind_held(newest_ts, seen_ts, held_ts, prior_cursor):
+    """The cursor a run may save when some payments were held for a retry:
+    the newest stamp it processed that is OLDER than the earliest held one,
+    else the cursor it started with. With nothing held it is `newest_ts`
+    unchanged. Both bots dedupe on payment hash, so walking the stretch after
+    the held payment again next run books and publishes nothing twice."""
+    if not held_ts:
+        return newest_ts
+    first_held = min(held_ts)
+    older = [t for t in seen_ts if t and t < first_held]
+    if prior_cursor:
+        older.append(prior_cursor)
+    older = [t for t in older if t < first_held]
+    return max(older) if older else prior_cursor
+
 
 def _ensure_episode_id_map(cache):
     """Lazy-load the shared episode_id map into the cache on first use."""
@@ -1232,8 +1296,8 @@ def _fountain_episode_feed(episode_url, cache):
 KNOWN_BOOST_PAGE_HOSTS = ("fountain.fm", "castamatic.com", "tardbox.com")
 
 # Any of these appearing in a boost page's HTML positively names Local
-# Bitcoiners. Deliberately excludes LB_FEED_ID ("7683299") — a bare 7-digit
-# number matches by coincidence in a page of ids and timestamps.
+# Bitcoiners. Deliberately excludes the PI feed ids ("8129640", "7683299") —
+# a bare 7-digit number matches by coincidence in a page of ids and timestamps.
 LB_PAGE_MARKERS = LB.page_markers
 
 def _boost_page_host(url):
@@ -1346,6 +1410,34 @@ def record_unrouted(cache, tx, path, reason, feed_meta=None, feed=None):
     }
     cache.setdefault("unrouted", []).append(rec)
     return rec
+
+# A positive refusal is final. Until 2026-12-03 it was not: neither bot moved
+# its cursor past a payment it refused, so the newest refused payment was
+# classified again on every run (288 a day in sats-log) until a newer LB boost
+# arrived, and each pass read the boost's page afresh. The first pass on which
+# that read failed turned "another show" into "could not tell", which the gate
+# accepts. Eight Chad and Reeds Fountain boosts reached the ledger that way,
+# each with its refusal already on file in unrouted.csv. Both bots now skip a
+# hash the log holds and move their cursor past a payment refused this run.
+UNROUTED_FILE = _BOTS_ROOT / "sats-log/unrouted.csv"
+
+def load_refused_hashes(path=None):
+    """Payment hashes the unrouted log holds: payments some past run positively
+    placed on another feed or in another wallet. An absent file is an empty
+    set; an unreadable one raises, since running without the guard is how the
+    misfiles happened."""
+    try:
+        with open(path or UNROUTED_FILE, newline="") as f:
+            return {r["payment_hash"] for r in csv.DictReader(f) if r.get("payment_hash")}
+    except FileNotFoundError:
+        return set()
+
+def refused_this_run(cache, payment_hash):
+    """True when the classifier recorded a refusal for this payment on this run."""
+    if not payment_hash:
+        return False
+    return any(r.get("payment_hash") == payment_hash
+               for r in ((cache or {}).get("unrouted") or []))
 
 def classify_lb_tx(tx, cache=None):
     """Examine an Alby Hub transaction and return a normalized BoostInfo dict
@@ -1574,10 +1666,12 @@ def _classify_website(tx, ep_num_padded, payment_hash, settled_at, our_msats, ca
     event = fetch_kind_30078(payment_hash, cache=cache)
     if not event:
         # Without the 30078 we'd be publishing a note with no sender / no episode
-        # / no message — better to skip and let it surface in logs than emit a
-        # malformed note. The bot's last_seen will still advance, so a missed
-        # website boost stays missed; flag a clear warning.
+        # / no message — better to skip than emit a malformed note. The miss is
+        # marked so the bots hold their cursor behind this payment and ask
+        # again (WEBSITE_30078_RETRY_SEC): a relay flap at the wrong minute
+        # used to cost the boost for good.
         print(f"  [warn] website boost {payment_hash[:12]}... — no kind 30078 found on V4V relays, skipping")
+        mark_retry_later(cache, payment_hash, "website leg with no kind 30078 on the V4V relays")
         return None
 
     tags = {t[0]: t[1] for t in event.get("tags", []) if len(t) >= 2}
@@ -2012,6 +2106,16 @@ def _classify_castamatic_boost(tx, parsed, payment_hash, settled_at, our_msats, 
         episode_id  = None
         episode_url = None
 
+    # Nothing here says Local Bitcoiners: the JSON names no feed (or could not
+    # be fetched) and the item is no LB episode. Accepted, as the gate above
+    # says, but flagged, so the publisher defers it and the ledger holds it
+    # (FEED_UNVERIFIED_HOLD_SEC) while the next runs read the page again. A
+    # failed fetch used to be booked on the spot: nine Chad and Reeds boosts.
+    feed_unverified = (_cm_verdict != FEED_MATCH and not rss_entry and not episode_number)
+    if feed_unverified:
+        print(f"  [review] Castamatic boost {payment_hash[:12]}… names no feed and no LB "
+              f"episode (JSON {'read' if boost_data else 'not fetched'}) — unverified")
+
     # Prefer the donor's full intended total directly from the JSON. Fall
     # back to dividing tx.amount by the RSS-zap-split divisor if the fetch
     # failed (Castamatic offline, network error, etc.) — same approximation
@@ -2044,6 +2148,7 @@ def _classify_castamatic_boost(tx, parsed, payment_hash, settled_at, our_msats, 
         "item_guid":      item_guid or None,
         "guests":         guests,
         "app_name":       app_name,
+        "feed_unverified": feed_unverified,
         "raw_tx":         tx,
     })
     if episode_id:
@@ -2160,6 +2265,13 @@ def _classify_tardbox_boost(tx, parsed, payment_hash, settled_at, our_msats, cac
         episode_id  = None
         episode_url = None
 
+    # As on the Castamatic path: no Show row (or no page) and no LB episode
+    # number in the title is an acceptance with nothing behind it. Flagged.
+    feed_unverified = (_tb_verdict != FEED_MATCH and not episode_number)
+    if feed_unverified:
+        print(f"  [review] Tardbox/BMB boost {payment_hash[:12]}… names no show and no LB "
+              f"episode (page {'read' if page else 'not fetched'}) — unverified")
+
     # Prefer the page's reported total (donor intent). Fall back to the split-
     # divisor calc if the page didn't yield a parseable "Amount:" row.
     total_msats = 0
@@ -2193,6 +2305,7 @@ def _classify_tardbox_boost(tx, parsed, payment_hash, settled_at, our_msats, cac
         "amount_method":  amount_method,
         "guests":         guests,
         "app_name":       app_name,
+        "feed_unverified": feed_unverified,
         "raw_tx":         tx,
     })
     if episode_id:
@@ -2338,6 +2451,18 @@ def _classify_keysend(tx, boostagram, payment_hash, settled_at, our_msats, cache
 
     if not episode_url and episode_title_raw:
         episode_url = get_episode_url_from_rss(episode_title_raw, cache) or ""
+
+    # Fallback: lb_episode_ids.json keyed on the title's episode number. The
+    # Podhome feed (2026-11-25) carries no Fountain ids, so the RSS lookups
+    # above find none, and a keysend with no episode_id is skipped by the
+    # publisher as a livestream boost. Same fallback as the Castamatic and
+    # website paths.
+    if not (episode_url and "fountain.fm" in episode_url):
+        episode_number = _extract_episode_number(episode_title_raw)
+        fountain_id = _ensure_episode_id_map(cache).get(episode_number) if episode_number else None
+        if fountain_id:
+            episode_url = f"https://fountain.fm/episode/{fountain_id}"
+            print(f"  [info] keysend boost {payment_hash[:12]}... — using episode_id_map fallback for Ep {episode_number} → {fountain_id}")
 
     guests = []
     if episode_url and "fountain.fm" in episode_url:
