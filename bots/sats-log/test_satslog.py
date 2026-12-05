@@ -34,6 +34,9 @@ sys.path.insert(0, str(HERE.parent / "shared"))
 sys.path.insert(0, str(HERE))
 import local_bitcoiners_satslog as sl  # noqa: E402
 import boost_formatter as bf  # noqa: E402
+
+# No payment descriptor in these tests (see test_feed_gate.py for the read itself).
+bf.fetch_boost_descriptor = lambda url: None
 import feeds  # noqa: E402
 
 FAILURES = []

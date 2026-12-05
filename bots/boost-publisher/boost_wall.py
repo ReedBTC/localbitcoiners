@@ -1,31 +1,57 @@
 #!/usr/bin/env python3
-"""boost_wall.json — the boost mega-thread as a static file.
+"""boost_wall.json — every boost the show has received, as a static file.
 
-The website used to rebuild the whole thread in the browser on every page load
-(boosts.html, index.html, stats.html and every /ep### page), which cost a ~5 MB
-Primal `thread_view` call plus four relay sockets per visit. This file is that
-same corpus, pre-assembled: every kind-1 event in the thread as its raw signed
-event, so the site's existing renderNoteCard/verifyEvent path is unchanged and
-nothing has to be trusted just because it came from us.
+The website used to rebuild the boost mega-thread in the browser on every page
+load (boosts.html, index.html, stats.html and every /ep### page), which cost a
+~5 MB Primal `thread_view` call plus four relay sockets per visit. This file
+replaced that, and since 2026-12 (boost-bot branch) it is no longer "the
+thread": it is ONE RECORD PER BOOST, whether or not a note for it exists.
 
 Shape: a JSON array, newest first (by settled_at where known, else the
-event's created_at), of
+note's created_at), of records of three kinds:
+
+  1. SHOW NOTE — `event` present: a kind-1 the show key signed (the
+     mega-thread reply on everything published before the cut-over, the
+     show's standalone note or the site-signed note after it), raw and
+     byte-for-byte as published. May also carry the booster's own note
+     (`donor_event`), which the site shows in preference.
+  2. BOOSTER'S NOTE ONLY — `donor_event` present, no `event`: the show
+     never published a note for this boost, the booster did. Needs a
+     `sender_npub` equal to the note's signer or the site gives it no card.
+  3. LEDGER ONLY — neither: the payment is in data/sats.csv and no note for
+     it exists anywhere. Carries `"ledger_only": true`, `payment_hash`,
+     `settled_at` and `sats` > 0; the site draws the card from the fields
+     and footers it "Not on Nostr". `message` on these is cleaned
+     (clean_message: Fountain's trailer and the no-comment sentinel off).
 
     {
-      "event": { ...raw signed kind-1, byte-for-byte as published... },
+      "event": { ...raw signed kind-1... },            # kind 1 only
       "payment_hash": "...", "sats": 2100, "sender_npub": "npub1...",
       "sender_name": "...", "episode_id": "...", "episode_num": "019",
       "episode_title": "...", "app": "Fountain", "source": "fountain_boost",
       "settled_at": "...", "show_level": false, "standalone_id": "...",
       "message": "...",
       "donor_note_id": "...", "donor_match": "npub+message",
-      "donor_event": { ...the DONOR's own raw signed kind-1... }
+      "donor_event": { ...the DONOR's own raw signed kind-1... },
+      "ledger_only": true                              # kind 3 only
     }
 
-Only `event` is guaranteed. The payment-side fields exist for the boosts this
-bot published and could join to a payment; they are ABSENT (not null) on the
-thread root, on notes Reed published by hand, and on replies from other people
-— all of which the website renders today and so all of which belong here.
+A record's identity is its CARD KEY (card_key): `event.id`, else
+`donor_event.id`, else `"ph:" + payment_hash`. The file does not carry it;
+the site derives the same key by the same rule (LB-web's contract,
+2026-12-05). Two consequences:
+
+  - A boost has ONE record. upsert() merges by payment hash, so a ledger-only
+    record that later gains a booster's note or a show note becomes that kind
+    of record rather than a second card. The key changes when that happens;
+    the dict keys load_wall hands out are handles for one run, not ids.
+  - EXCLUDED_EVENT_IDS takes a `ph:<payment_hash>` entry as well as an event
+    id. The `ph:` form hides the boost whatever kind its record is, and is
+    the only form that can hide a kind 2 or 3 record.
+
+The payment-side fields are ABSENT (not null) on the thread root, on notes
+Reed published by hand, and on replies from other people — all of which the
+website renders and so all of which stay here, exactly as they were.
 
 The donor fields (2026-10-17, Reed: "use each individual's kind-1 notes in
 the feed if they exist, and the LB kind-1 note if there isn't one") carry the
@@ -43,11 +69,14 @@ preamble. See shared/donor_notes.py for how a donor note is found.
 `_extract_episode_number` produces and the shape data/sats.csv already carries.
 It is not an int, and it's absent rather than 0 when unknown.
 
-Two writers, one shape, both going through this module:
-  - local_bitcoiners_boosts.py appends each boost as it publishes (near-real-time)
-  - build_boost_wall.py rebuilds from a relay scan (backfill + reconcile)
-The appender can only ever know about its own notes, so the reconcile pass is
-what keeps manual corrections and third-party replies on the wall.
+Writers, one shape, all going through this module:
+  - the publisher (local_bitcoiners_boosts.py until the cut-over,
+    local_bitcoiners_boostbot.py after) records each boost as it acts on it
+  - build_boost_wall.py reconciles: the relay scan of the old thread, then
+    the LEDGER pass, which gives every boost row in data/sats.csv a record
+    (the booster's note when one is found, ledger-only otherwise)
+The ledger pass is what makes "every boost has a card" a property of the
+file rather than of the publisher having run without a hitch.
 """
 
 import json
@@ -59,6 +88,8 @@ _BOTS_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BOTS_ROOT / "shared"))
 from collector_common import push_file_to_vps  # noqa: E402
 from donor_notes import set_donor_note, SHOW_PUBKEY_HEX  # noqa: E402,F401
+from boost_formatter import strip_fountain_trailer, NO_COMMENT_PLACEHOLDER  # noqa: E402
+from nostr_utils import hex_to_npub  # noqa: E402
 
 REPO_ROOT    = _BOTS_ROOT.parent
 DATA_DIR     = REPO_ROOT / "data"
@@ -77,6 +108,12 @@ BOOST_BOARD_ROOT = "e36cb32dad0e08cfc6f1e2519f4c955a67c2a6bbc2797922626b3078eaaf
 # upserts everything in the thread) can't resurrect them. Kept here rather
 # than deleted from published_events.json: that file is the dedupe gate, and
 # the payment hashes must stay there so the boosts aren't re-published.
+#
+# Two forms. An EVENT ID hides the record whose show note or standalone it is
+# (and, through hidden_payment_hashes, keeps the ledger pass from giving the
+# same payment a ledger-only card instead). `ph:<payment_hash>` hides the
+# boost whatever its record looks like; it is the only way to hide a record
+# with no show note (a booster's-note-only or ledger-only card).
 EXCLUDED_EVENT_IDS = {
     # 2026-08-19 DNS flap: two Chad & Reed boosts (ep ogeiYJaW9UdBT3d1aXUd)
     # published as LB while the feed gate ran blind.
@@ -131,8 +168,69 @@ _META_FIELDS = (
 DONOR_FIELDS = ("donor_note_id", "donor_match", "donor_event")
 
 
+LEDGER_ONLY = "ledger_only"
+PH_PREFIX   = "ph:"
+
+
+def card_key(rec):
+    """A record's identity: its show note, else the booster's note, else the
+    payment. The site derives the same key by the same rule; never written."""
+    ev = (rec or {}).get("event") or {}
+    if ev.get("id"):
+        return ev["id"]
+    dev = (rec or {}).get("donor_event") or {}
+    if dev.get("id"):
+        return dev["id"]
+    ph = (rec or {}).get("payment_hash")
+    return PH_PREFIX + ph if ph else None
+
+
+def record_kind(rec):
+    """"show" | "donor" | "ledger" — the three kinds in the module docstring."""
+    if (rec.get("event") or {}).get("id"):
+        return "show"
+    if (rec.get("donor_event") or {}).get("id"):
+        return "donor"
+    return "ledger"
+
+
+def is_excluded(rec, excluded=None):
+    excluded = EXCLUDED_EVENT_IDS if excluded is None else excluded
+    ph = rec.get("payment_hash")
+    return bool(
+        (rec.get("event") or {}).get("id") in excluded
+        or (rec.get("standalone_id") and rec["standalone_id"] in excluded)
+        or (ph and PH_PREFIX + ph in excluded))
+
+
+def hidden_payment_hashes(published_events, excluded=None):
+    """Payments hidden on purpose: `ph:` entries, plus every payment whose
+    published note or reply is on the exclusion list. The ledger pass must not
+    hand these a ledger-only card, and the audit does not call them missing."""
+    excluded = EXCLUDED_EVENT_IDS if excluded is None else excluded
+    out = {x[len(PH_PREFIX):] for x in excluded if x.startswith(PH_PREFIX)}
+    for ph, rec in (published_events or {}).items():
+        if isinstance(rec, dict) and ({rec.get("event_id"), rec.get("reply_id")} & set(excluded)):
+            out.add(ph)
+    return out
+
+
+def clean_message(s):
+    """The ledger's `message` as a ledger-only card prints it: Fountain's
+    trailer and the no-comment sentinel removed (donor_notes.donor_text's
+    rules, without its casefold). Newlines stay in the ledger's convention,
+    the two characters `\n`."""
+    if not s:
+        return ""
+    t = str(s).replace("\\r\\n", "\n").replace("\\r", "\n").replace("\\n", "\n")
+    t = (strip_fountain_trailer(t) or "").strip()
+    if t.casefold() in {NO_COMMENT_PLACEHOLDER.casefold(), "undefined"}:
+        return ""
+    return t.replace("\n", "\\n")
+
+
 def load_wall(path=None):
-    """Existing records as a dict keyed by event id. Missing/corrupt file → {}."""
+    """Existing records as a dict keyed by card key. Missing/corrupt file → {}."""
     p = Path(path or WALL_PATH)
     if not p.exists():
         return {}
@@ -143,18 +241,20 @@ def load_wall(path=None):
         return {}
     out = {}
     for rec in records if isinstance(records, list) else []:
-        ev = rec.get("event") or {}
-        if ev.get("id"):
-            out[ev["id"]] = rec
+        key = card_key(rec)
+        if key:
+            out[key] = rec
     return out
 
 
 def build_record(event, info=None, standalone_id=None, donor=None):
     """One wall record. `info` is a BoostInfo (or a data/sats.csv row — the field
     names overlap by design); omit it for events with no payment behind them.
+    `event` is the show's note, or None for a boost the show published nothing
+    for (the record is then the booster's note or the ledger alone).
     `donor` is a donor_notes.DonorNote-shaped dict (donor_event / donor_note_id /
     donor_match), applied through set_donor_note so its guards run."""
-    rec = {"event": event}
+    rec = {"event": event} if event else {}
     if info:
         meta = {
             "payment_hash":  info.get("payment_hash"),
@@ -189,6 +289,57 @@ def build_record(event, info=None, standalone_id=None, donor=None):
     return rec
 
 
+def settle_kind(rec):
+    """Bring a record's kind markers in line with what it holds. Idempotent;
+    save_wall runs it on every record, so a writer never has to.
+
+      ledger  `ledger_only: true`, and the message cleaned for print.
+      donor   no flag; a blank `sender_npub` is filled from the note's signer
+              (the site refuses a booster's-note-only card without one). Only
+              set_donor_note puts a donor_event on a record and it refuses a
+              signer that contradicts a named npub, so this never overwrites.
+      show    no flag, nothing else touched: these records are as they were.
+    """
+    kind = record_kind(rec)
+    if kind == "ledger":
+        rec[LEDGER_ONLY] = True
+        if rec.get("message"):
+            cleaned = clean_message(rec["message"])
+            if cleaned:
+                rec["message"] = cleaned
+            else:
+                rec.pop("message", None)
+    else:
+        rec.pop(LEDGER_ONLY, None)
+        if kind == "donor" and not rec.get("sender_npub"):
+            rec["sender_npub"] = hex_to_npub(rec["donor_event"]["pubkey"])
+            rec.pop("sender_name", None)
+    return rec
+
+
+def renderable_problem(rec):
+    """Why the site would give this record no card, or None. The contract's
+    floor for each kind; coverage_audit reports anything this returns."""
+    kind = record_kind(rec)
+    if kind == "show":
+        return None
+    if not rec.get("payment_hash"):
+        return "no show note and no payment_hash"
+    if not rec.get("settled_at"):
+        return "no show note and no settled_at"
+    if kind == "donor":
+        if not rec.get("sender_npub"):
+            return "booster's note with no sender_npub"
+        if rec["sender_npub"] != hex_to_npub(rec["donor_event"].get("pubkey") or ""):
+            return "booster's note signed by someone other than sender_npub"
+        return None
+    if rec.get(LEDGER_ONLY) is not True:
+        return "no note and no ledger_only flag"
+    if not isinstance(rec.get("sats"), int) or rec["sats"] <= 0:
+        return "ledger-only record without sats"
+    return None
+
+
 def _settled_ts(rec):
     s = rec.get("settled_at")
     if not s:
@@ -199,24 +350,104 @@ def _settled_ts(rec):
         return None
 
 
+def find_payment(wall, payment_hash):
+    """(key, record) of the record that holds this payment, or (None, None)."""
+    if payment_hash:
+        for key, rec in wall.items():
+            if rec.get("payment_hash") == payment_hash:
+                return key, rec
+    return None, None
+
+
 def upsert(wall, rec):
-    """Add or replace by event id, preserving payment fields an earlier writer
-    already established — a reconcile scan sees the event but not the payment,
-    so it must not blank out what the publisher recorded live."""
-    ev = rec.get("event") or {}
-    eid = ev.get("id")
-    if not eid:
-        return
-    existing = wall.get(eid)
-    if existing:
-        merged = dict(existing)
-        merged["event"] = ev
-        for k in _META_FIELDS + DONOR_FIELDS:
-            if k in rec:
-                merged[k] = rec[k]
-        wall[eid] = merged
-    else:
-        wall[eid] = rec
+    """Add or merge, returning the key the record now sits under.
+
+    By card key first: a reconcile scan sees an event but not its payment, so
+    payment fields an earlier writer established are preserved. Then by
+    payment hash, so a boost has one record: a show note arriving for a
+    payment that so far had only a booster's note or a ledger row joins that
+    record (and re-keys it) instead of becoming a second card, and a ledger
+    row arriving for a payment that already has a card changes nothing but
+    the fields it brings. Two records that both carry a show note are never
+    merged, whatever their hashes say."""
+    key = card_key(rec)
+    if not key:
+        return None
+    old_key = key if key in wall else None
+    if old_key is None and rec.get("payment_hash"):
+        k, existing = find_payment(wall, rec["payment_hash"])
+        if existing is not None and not (rec.get("event") and existing.get("event")):
+            old_key = k
+    if old_key is None:
+        wall[key] = rec
+        return key
+    merged = dict(wall.pop(old_key))
+    if rec.get("event"):
+        merged["event"] = rec["event"]
+    for k in _META_FIELDS + DONOR_FIELDS:
+        if k in rec:
+            merged[k] = rec[k]
+    new_key = card_key(merged)
+    wall[new_key] = merged
+    return new_key
+
+
+# How sure each way of pairing a note with a payment is, surest first. The
+# receipt names its note outright; the rest are resemblances, in the order
+# donor_notes ranks them.
+_MATCH_RANK = {"receipt": 0, "session": 0, "npub+message": 1, "npub": 2,
+               "sats+message": 3, "sats+app": 4, "message": 5}
+
+
+def one_note_per_record(wall, rows=None):
+    """A booster's note sits on one record. Where two records carry the same
+    note, the surer pairing keeps it (then the payment nearest the note in
+    time) and the other record goes back to what it has without one: its show
+    note, or the ledger alone. Returns [(payment hash that lost the note, note
+    id, payment hash that kept it)], for the caller to forget the pairing in
+    published_events.json as well, or the next donor pass puts it back.
+
+    The publisher matched payment by payment with no memory of the run
+    before, so a second boost by one person minutes after their first took
+    the first one's note, and a keysend with no npub took a Fountain boost's
+    note on the message alone (three such pairs on the wall, 2026-12-05).
+
+    `rows` is the ledger by payment hash: a record left with no show note
+    gets its `sender_npub` back from there, since settle_kind may have filled
+    a blank one from the note it no longer holds."""
+    holders = {}
+    for key, rec in wall.items():
+        nid = rec.get("donor_note_id") or (rec.get("donor_event") or {}).get("id")
+        if nid:
+            holders.setdefault(nid, []).append(key)
+
+    def rank(key):
+        rec = wall[key]
+        note_ts = (rec.get("donor_event") or {}).get("created_at")
+        settled = _settled_ts(rec)
+        gap = abs(settled - note_ts) if settled is not None and note_ts else float("inf")
+        return (_MATCH_RANK.get(rec.get("donor_match"), 9), gap, key)
+
+    dropped = []
+    for nid, keys in holders.items():
+        if len(keys) < 2:
+            continue
+        keep = min(keys, key=rank)
+        for key in keys:
+            if key == keep:
+                continue
+            rec = wall.pop(key)
+            for f in DONOR_FIELDS:
+                rec.pop(f, None)
+            if not rec.get("event") and rows is not None:
+                npub = (rows.get(rec.get("payment_hash")) or {}).get("sender_npub")
+                if npub:
+                    rec["sender_npub"] = npub
+                else:
+                    rec.pop("sender_npub", None)
+            wall[card_key(rec) or key] = rec
+            dropped.append((rec.get("payment_hash"), nid, wall[keep].get("payment_hash")))
+    return dropped
 
 
 def sort_key(rec):
@@ -224,24 +455,29 @@ def sort_key(rec):
     note's created_at for the records with no payment behind them. Not the
     donor note's created_at: measured over 441 matches on 2026-10-17 it runs
     from 13 min before settlement to 15 min after (median +2 s), so ordering
-    on it would shuffle neighbours. Id tiebreak keeps the output byte-stable."""
+    on it would shuffle neighbours. Card-key tiebreak keeps the output
+    byte-stable."""
     ev = rec.get("event") or {}
     ts = _settled_ts(rec)
     if ts is None:
         ts = ev.get("created_at") or 0
-    return (-ts, ev.get("id") or "")
+    return (-ts, card_key(rec) or "")
 
 
 def save_wall(wall, path=None):
     """Write newest-first (see sort_key) so the output is byte-stable across
     runs (an unstable sort would make every push a full-file diff for no
-    reason)."""
+    reason). Keys are recomputed from the records: a record that changed kind
+    during the run is written under what it is now, once."""
     p = Path(path or WALL_PATH)
     p.parent.mkdir(parents=True, exist_ok=True)
-    records = sorted(
-        (r for eid, r in wall.items() if eid not in EXCLUDED_EVENT_IDS),
-        key=sort_key,
-    )
+    by_key = {}
+    for rec in wall.values():
+        settle_kind(rec)
+        key = card_key(rec)
+        if key and not is_excluded(rec):
+            by_key[key] = rec
+    records = sorted(by_key.values(), key=sort_key)
     p.write_text(json.dumps(records, separators=(",", ":"), ensure_ascii=False))
     return len(records), p.stat().st_size
 

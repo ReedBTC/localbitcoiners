@@ -31,6 +31,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boost_formatter as bf  # noqa: E402
 
+# No payment descriptor unless a test supplies one. Every check written before
+# the descriptor read (2026-12-05) runs against this, which is the proof of the
+# read's fail-safe: with no descriptor the readers behave exactly as they did.
+bf.fetch_boost_descriptor = lambda url: None
+
 FAILURES = []
 
 
@@ -705,8 +710,233 @@ def test_page_boost_unverified():
           'if info["source"] == "fountain_boost" and info.get("feed_unverified"):' in src)
 
 
+# ── the payment descriptor (x-rss-payment) ──────────────────────────────────
+CR_FEED_GUID = "7c6f7875-2b73-491e-b32c-e2c8d6e91d53"      # Chad and Reeds Podcast
+EP39_GUID = "a11cec13-2057-4664-8c8a-dd0a4ad0834d"
+EP39_TITLE = "PlebLab and Embracing DIY Culture in Bitcoin w/Car: Austin, TX | Ep. 039"
+BOOSTER = "npub1srqgvupkre8hggp5new59qdnpgr9lhnz23yf78p9tdrqraq04pwq9hpxxh"
+OTHER_NPUB = "npub1snldunp4avmq9z6kkjpjhm40j8lesexawkv6tfe7m3z5d5r0wfjs5gz7xn"
+
+
+def _fountain_descriptor(**over):
+    """Fountain's descriptor as measured on 2026-12-04 (payment 115cf76e3d…)."""
+    d = {"id": "OBkKt5txw3cHis7SbGv5", "action": "BOOST", "split": 0.33,
+         "group": "Y0b7Y4mP6TpsNRawQVh7", "message": "Good shi",
+         "app_name": "Fountain", "sender_name": "code27@fountain.fm",
+         "sender_npub": BOOSTER, "recipient_address": "reed@getalby.com",
+         "value_msat": 165000, "value_msat_total": 500000,
+         "feed_guid": bf.LB_FEED_GUID, "feed_title": "Local Bitcoiners",
+         "item_guid": EP39_GUID, "item_title": EP39_TITLE}
+    d.update(over)
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def _cache_with_ep39():
+    cache = _offline_cache()
+    entry = {"guid": EP39_GUID, "title": EP39_TITLE, "fountain_id": None,
+             "guests": [], "episode_number": "039"}
+    cache["guid_to_fountain"] = {EP39_GUID: entry}
+    cache["num_to_rss_item"] = {"039": entry}
+    return cache
+
+
+def test_payment_descriptor():
+    """The x-rss-payment header behind a boost page: the app's own statement
+    of the payment. It refuses another show's payment before any page is read,
+    confirms ours without one, and fills the booster, the episode, the amount
+    and the message where the page readers came up empty."""
+    print("the payment descriptor")
+    url = "https://fountain.fm/episode/AeJtMnA7LR5dNrvg4a6R?payment=OBkKt5txw3cHis7SbGv5"
+    tx = {"type": "incoming", "state": "settled", "appId": 4, "amount": 165000,
+          "description": f"rss::payment::boost {url} Good shi",
+          "paymentHash": "d1" * 32, "settledAt": "2026-12-04T19:11:14Z"}
+    real = (bf.fetch_boost_descriptor, bf.requests.get, bf.scrape_fountain_episode,
+            bf.lookup_fountain_sender)
+    asked = []
+
+    def serve(d):
+        def fetch(u):
+            asked.append(u)
+            return d
+        bf.fetch_boost_descriptor = fetch
+
+    try:
+        bf.requests.get = _no_network
+        bf.scrape_fountain_episode = lambda u: (None, [])
+        bf.lookup_fountain_sender = lambda *a, **kw: (None, None, None)
+
+        # The URL the descriptor is asked for keeps the payment id.
+        serve(_fountain_descriptor())
+        cache = _cache_with_ep39()
+        info = bf.classify_lb_tx(tx, cache)
+        check("the descriptor is asked for by the memo's whole URL, ?payment= included",
+              asked == [url])
+        check("the memo parser of the page readers still drops the query",
+              bf.parse_description(tx["description"])["episode_url"]
+              == "https://fountain.fm/episode/AeJtMnA7LR5dNrvg4a6R")
+
+        # Ours: no page check, and everything the readers could not find.
+        check("our feed's guid → accepted with no page read (the network is off)", bool(info))
+        check("…and verified", info["feed_unverified"] is False)
+        check("the booster's npub comes from the descriptor",
+              info["sender_npub"] == BOOSTER and info["sender_npub_from"] == "descriptor")
+        check("the episode is the descriptor's item guid",
+              info["item_guid"] == EP39_GUID and bf.resolve_item_guid(info, cache) == EP39_GUID)
+        check("…with the number and title from the feed",
+              info["episode_number"] == "039" and info["episode_title"] == EP39_TITLE)
+        check("the total is the descriptor's, not our leg divided by a split",
+              info["total_sats"] == 500 and info["amount_method"] == "boost descriptor"
+              and info["divisor"] == 1.0 and info["our_sats"] == 165)
+        check("the note is not held for a comment the descriptor already carries",
+              info["fountain_comment_pending"] is False and info["message"] == "Good shi")
+        check("the descriptor rides on the info", info["descriptor"]["group"] == "Y0b7Y4mP6TpsNRawQVh7")
+        check("one read per payment per run",
+              (bf.classify_lb_tx(tx, cache), len(asked))[1] == 1)
+
+        # A total Fountain derived from the leg (value_msat / split) is rounded.
+        serve(_fountain_descriptor(value_msat=167000, value_msat_total=506060, message=None))
+        t2 = dict(tx, amount=167000, description=f"rss::payment::boost {url} undefined")
+        info = bf.classify_lb_tx(t2, _cache_with_ep39())
+        check("a derived total rounds to whole sats", info["total_sats"] == 506)
+        check("a boost with no comment still names its booster",
+              info["sender_npub"] == BOOSTER and info["message"] == bf.NO_COMMENT_PLACEHOLDER)
+
+        # The whole message replaces the memo's cut.
+        long = "Fair points on lurking as a virtue, at least at first; you don't want to step on toes."
+        serve(_fountain_descriptor(message=long))
+        t3 = dict(tx, description=f"rss::payment::boost {url} Fair points on lurking as a virtue, at l")
+        info = bf.classify_lb_tx(t3, _cache_with_ep39())
+        check("the memo's 40 characters become the whole message", info["message"] == long)
+
+        # What the readers found stands.
+        bf.lookup_fountain_sender = lambda *a, **kw: (OTHER_NPUB, "Good shi indeed", 512)
+        serve(_fountain_descriptor())
+        info = bf.classify_lb_tx(tx, _cache_with_ep39())
+        check("the comments API's npub is not replaced", info["sender_npub"] == OTHER_NPUB)
+        check("…nor its amount", info["total_sats"] == 512 and info["amount_method"] == "fountain api")
+        check("…nor its message", info["message"] == "Good shi indeed")
+        bf.lookup_fountain_sender = lambda *a, **kw: (None, None, None)
+
+        # Another show's payment is refused before anything else is read.
+        serve(_fountain_descriptor(feed_guid=CR_FEED_GUID, feed_title="Chad and Reeds Podcast",
+                                   item_guid="fa6bff58-a21d-46d2-b8a2-1e949901eab0"))
+        cache = _cache_with_ep39()
+        t4 = dict(tx, paymentHash="d4" * 32)
+        check("another feed's guid → refused (the network is off: no page was needed)",
+              bf.classify_lb_tx(t4, cache) is None)
+        check("…and the refusal is recorded as final", bf.refused_this_run(cache, "d4" * 32))
+        rec = cache["unrouted"][-1]
+        check("…naming the feed it belongs to",
+              CR_FEED_GUID in rec["reason"] and rec["feed_title"] == "Chad and Reeds Podcast")
+
+        # Castamatic and BoostBox pages: the same refusal, before their readers.
+        for host_url, label in (("https://castamatic.com/boost/8D7A5BAA", "Castamatic"),
+                                ("https://tardbox.com/boost/01M7NQSWCGE0", "BoostBox")):
+            serve(_fountain_descriptor(feed_guid=CR_FEED_GUID, app_name=label))
+            c = _cache_with_ep39()
+            t = dict(tx, paymentHash="d5" * 32, description=f"rss::payment::boost {host_url}")
+            check(f"{label}: another feed's guid → refused with the page unread",
+                  bf.classify_lb_tx(t, c) is None and bf.refused_this_run(c, "d5" * 32))
+
+        # A BoostBox page with no Show row used to be accepted as ours.
+        class _Page(_Resp):
+            pass
+        bf.requests.get = lambda u, **kw: _Page("<html><body>no rows here</body></html>")
+        serve(None)
+        t = dict(tx, paymentHash="d6" * 32,
+                 description="rss::payment::boost https://tardbox.com/boost/01M7NQSWCGE0")
+        info = bf.classify_lb_tx(t, _cache_with_ep39())
+        check("BoostBox, no descriptor, a page that names nothing → unverified, as before",
+              bool(info) and info["feed_unverified"] is True)
+        serve(_fountain_descriptor(app_name="BoostMeBitch", message=None))
+        info = bf.classify_lb_tx(t, _cache_with_ep39())
+        check("…and with our guid in the descriptor → verified, with its episode and booster",
+              bool(info) and info["feed_unverified"] is False
+              and info["item_guid"] == EP39_GUID and info["sender_npub"] == BOOSTER)
+        bf.requests.get = _no_network
+
+        # Fail-safe.
+        serve(None)
+        info = bf.classify_lb_tx(dict(tx, paymentHash="d7" * 32), _cache_with_ep39())
+        check("no descriptor → the page reader's answer (unverified: the page is unreachable)",
+              bool(info) and info["feed_unverified"] is True and "descriptor" not in info
+              and info["sender_npub"] is None)
+
+        def boom(u):
+            raise OSError("down")
+        bf.fetch_boost_descriptor = boom
+        info = bf.classify_lb_tx(dict(tx, paymentHash="d8" * 32), _cache_with_ep39())
+        check("a reader that raises → the same", bool(info) and "descriptor" not in info)
+
+        serve(_fountain_descriptor(value_msat=999000))
+        info = bf.classify_lb_tx(dict(tx, paymentHash="d9" * 32), _cache_with_ep39())
+        check("a descriptor whose leg is not this payment's amount is ignored",
+              bool(info) and "descriptor" not in info and info["feed_unverified"] is True)
+
+        serve(_fountain_descriptor(feed_guid=None))
+        info = bf.classify_lb_tx(dict(tx, paymentHash="da" * 32), _cache_with_ep39())
+        check("a descriptor that names no feed confirms nothing, and still fills the booster",
+              bool(info) and info["feed_unverified"] is True and info["sender_npub"] == BOOSTER)
+
+        serve(_fountain_descriptor(sender_npub="npub1notanpub"))
+        info = bf.classify_lb_tx(dict(tx, paymentHash="db" * 32), _cache_with_ep39())
+        check("a malformed npub is not taken", bool(info) and info["sender_npub"] is None)
+
+        serve(_fountain_descriptor(value_msat_total=100000))
+        info = bf.classify_lb_tx(dict(tx, paymentHash="dc" * 32), _cache_with_ep39())
+        check("a total smaller than our own leg is not taken",
+              bool(info) and info["amount_method"] != "boost descriptor")
+
+        serve(_fountain_descriptor(item_guid="not-in-the-feed"))
+        info = bf.classify_lb_tx(dict(tx, paymentHash="dd" * 32), _cache_with_ep39())
+        check("an item guid the feed does not have is not taken",
+              bool(info) and not info.get("item_guid"))
+    finally:
+        (bf.fetch_boost_descriptor, bf.requests.get, bf.scrape_fountain_episode,
+         bf.lookup_fountain_sender) = real
+
+    check("the reader is OnlyBoosts', loaded from the vendored copy",
+          bf.ob_engine.boostagram.__name__ == "ob_boostagram")
+
+
+def test_show_note_is_not_the_boosters_comment():
+    """Fountain lists the show's own tagged boost notes as comments on the
+    episode. Such a note quotes the booster's message; it is not the booster."""
+    print("Fountain comment lookup: the show's own notes")
+    show = bf.FOUNTAIN_VIEWER
+    booster = "ab" * 32
+    show_note = {"action": {"pubkey": show, "type": "POST",
+                            "timestamp": "2026-10-29T13:41:45.000Z",
+                            "message": "⚡ New boost on Local Bitcoiners!\n💬 Courage!"}}
+    real = bf.fetch_fountain_comments
+    try:
+        bf.fetch_fountain_comments = lambda eid, cache: [show_note]
+        check("the show's note alone gives no sender and no message",
+              bf.lookup_fountain_sender("EP", "2026-10-29T13:20:02Z", "Courage!", {})
+              == (None, "", None))
+        # Even when the show's note lands inside the timestamp window.
+        check("nor does its timestamp make it the boost",
+              bf.lookup_fountain_sender("EP", "2026-10-29T13:41:44Z", "Courage!", {})
+              == (None, "", None))
+        theirs = {"action": {"pubkey": booster, "satoshis": 100,
+                             "timestamp": "2026-10-29T13:20:05.000Z", "message": "Courage!"}}
+        bf.fetch_fountain_comments = lambda eid, cache: [show_note, theirs]
+        npub, msg, sats = bf.lookup_fountain_sender("EP", "2026-10-29T13:20:02Z", "Courage!", {})
+        check("the booster's comment beside it is the match",
+              bf.npub_to_hex(npub) == booster and msg == "Courage!" and sats == 100)
+        paid = {"action": {"pubkey": show, "satoshis": 2100,
+                           "timestamp": "2026-04-21T15:00:03.000Z", "message": "testing"}}
+        bf.fetch_fountain_comments = lambda eid, cache: [paid]
+        npub, msg, sats = bf.lookup_fountain_sender("EP", "2026-04-21T15:00:00Z", "testing", {})
+        check("a boost the show's account paid for is still the show's",
+              bf.npub_to_hex(npub) == show and sats == 2100)
+    finally:
+        bf.fetch_fountain_comments = real
+
+
 def main():
-    for t in (test_feed_verdict, test_host_matching, test_unknown_host_feed,
+    for t in (test_show_note_is_not_the_boosters_comment, test_payment_descriptor,
+              test_feed_verdict, test_host_matching, test_unknown_host_feed,
               test_classify_dispatch, test_no_substring_host_dispatch,
               test_registry, test_wallet_gate, test_unrouted_records,
               test_boost_session, test_podhome_move,
