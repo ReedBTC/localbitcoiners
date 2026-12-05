@@ -275,6 +275,53 @@ by_ph = {r["payment_hash"]: r for r in wall.values()}
 check("the show record gained nothing", "donor_note_id" not in by_ph["s1"] and "donor_event" not in by_ph["s1"])
 check("the ledger record took the booster's note id", by_ph["l1"].get("donor_note_id") == b_note["id"])
 
+print("a booster's note sits on one record")
+theirs = signed(ALICE_KEY, "#freesamourai", T0 + 180)
+don = lambda how: {"donor_event": theirs, "donor_note_id": theirs["id"], "donor_match": how}
+wall = {}
+bw.upsert(wall, bw.build_record(show_ev("aa"), info=row("anon", msg="#freesamourai", ts=T0), donor=don("message")))
+bw.upsert(wall, bw.build_record(show_ev("bb"), info=row("named", npub=ALICE_NPUB, msg="#freesamourai", ts=T0 + 200),
+                                donor=don("npub+message")))
+bw.upsert(wall, bw.build_record(show_ev("cc"), info=row("alone", npub=ALICE_NPUB, ts=T0 + 9000),
+                                donor={"donor_event": note, "donor_note_id": note["id"], "donor_match": "npub"}))
+lost = bw.one_note_per_record(wall)
+by_ph = {r["payment_hash"]: r for r in wall.values()}
+check("the surer pairing keeps the note", lost == [("anon", theirs["id"], "named")]
+      and by_ph["named"]["donor_event"] == theirs)
+check("the other record goes back to its show note", not any(f in by_ph["anon"] for f in bw.DONOR_FIELDS)
+      and by_ph["anon"]["event"]["id"] == "aa" * 32)
+check("a note on one record is left alone", by_ph["alone"]["donor_note_id"] == note["id"])
+check("a second pass finds nothing", bw.one_note_per_record(wall) == [])
+wall = {}
+bw.upsert(wall, bw.build_record(show_ev("aa"), info=row("w1", npub=ALICE_NPUB, ts=T0 + 170, source="website"), donor=don("receipt")))
+bw.upsert(wall, bw.build_record(show_ev("bb"), info=row("w2", npub=ALICE_NPUB, ts=T0 + 181, source="website"), donor=don("npub")))
+check("the receipt's own note stays with its payment, however near the other is",
+      bw.one_note_per_record(wall) == [("w2", theirs["id"], "w1")])
+wall = {}
+bw.upsert(wall, bw.build_record(show_ev("aa"), info=row("named", npub=ALICE_NPUB, ts=T0 + 200), donor=don("npub")))
+orphan = bw.build_record(None, info=row("anon", ts=T0), donor=don("message"))
+bw.settle_kind(orphan)
+wall["stale-key"] = orphan
+check("(a record with the note alone had its blank npub filled from the note)", orphan["sender_npub"] == ALICE_NPUB)
+lost = bw.one_note_per_record(wall, {"anon": row("anon", ts=T0)})
+check("left with no note at all, it is the ledger's record again and nobody's by name",
+      lost == [("anon", theirs["id"], "named")] and "ph:anon" in wall
+      and "sender_npub" not in wall["ph:anon"] and bw.record_kind(wall["ph:anon"]) == "ledger")
+
+print("notes spoken for, in the donor pass")
+wall = {}
+bw.upsert(wall, bw.build_record(None, info=row("anon", msg="#freesamourai", ts=T0, source="keysend", app="OnlyBoosts")))
+bw.upsert(wall, bw.build_record(None, info=row("named", npub=ALICE_NPUB, msg="#freesamourai", ts=T0 + 200)))
+rows_by_ph = {"anon": row("anon", msg="#freesamourai", ts=T0, source="keysend", app="OnlyBoosts"),
+              "named": row("named", npub=ALICE_NPUB, msg="#freesamourai", ts=T0 + 200)}
+recs = rn.merge_records(None, {theirs["id"]: theirs})
+pe = {}
+dn.attach_donor_notes(wall, pe, rows_by_ph, recs, set_donor_note=bw.set_donor_note, fetch=False,
+                      website=False, log=lambda *a, **k: None)
+by_ph = {r["payment_hash"]: r for r in wall.values()}
+check("the earlier payment with no npub does not take a named booster's note",
+      "donor_note_id" not in by_ph["anon"] and by_ph["named"].get("donor_note_id") == theirs["id"])
+
 # ── the relay sweep ───────────────────────────────────────────────────────────
 print("relay sweep: health is not the same as empty")
 n1 = signed(ALICE_KEY, "boost one", T0 + 1)

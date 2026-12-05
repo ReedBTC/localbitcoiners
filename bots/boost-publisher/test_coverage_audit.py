@@ -63,6 +63,14 @@ def test_no_card():
     # younger than the card age, older than the window, hidden on purpose
     for ph in ("fresh", "old", "hidden", "carded"):
         assert ph not in got
+    # a record the site cannot draw is not a card: no note, and nothing that
+    # makes it a ledger-only card; a ledger-only record that is whole is one
+    whole = {"ledger_only": True, "payment_hash": "bare", "settled_at": iso(NOW - DAY), "sats": 100}
+    f = find(ledger, served + [{"payment_hash": "backfill", "settled_at": iso(NOW - DAY)}, whole], local,
+             hidden={"hidden"})
+    got = {b["payment_hash"]: why for b, why in f["no_card"]}
+    assert set(got) == {"backfill", "unserved"}, got
+    assert "cannot be drawn" in got["backfill"], got
     # the site unreadable: judge against the local file, where `unserved` has a card
     f = ca.local_findings(ledger, None, local, set(), {"hidden"}, NOW, CUTOFF, 3 * HOUR)
     assert set(hashes(f["no_card"])) == {"bare", "backfill"}
@@ -130,6 +138,8 @@ def test_hidden_and_report():
            "h3": {"event_id": "s3", "reply_id": "r3"},
            "junk": "not a record"}
     assert ca.hidden_hashes(pub, excluded={"r1", "s2"}) == {"h1", "h2"}
+    # a payment hidden by its hash, the form a ledger-only card needs
+    assert ca.hidden_hashes(pub, excluded={"r1", "ph:" + "9" * 64}) == {"h1", "9" * 64}
     # every id this review excluded is in the shipped list
     for eid in ("0a9bae72c5f6327bc4dfb18d85f2bc38ab66bf868529da49e3a213f39b40f282",
                 "0398b9dd207aa0ba76b7b9d589a984a4490415de7ad871487d1de4b4417c6585",

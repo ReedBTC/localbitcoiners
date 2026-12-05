@@ -485,6 +485,60 @@ def _send_event(relay, msg, timeout=10):
         return False, f"!{type(e).__name__}: {e}"
 
 
+def sign_event(note_text, nsec, tags=None, kind=1, created_at=None):
+    """A signed event, sent nowhere. The boost bot signs first and stores the
+    event before any relay is asked, so a send no relay answered is repeated
+    with the SAME event (same created_at, same id) instead of a second note."""
+    pk = PrivateKey.from_nsec(nsec)
+    pubkey = pk.public_key.hex()
+    if created_at is None:
+        created_at = int(time.time())
+    tags = [list(t) for t in (tags or [])]
+    event_json = json.dumps([0, pubkey, created_at, kind, tags, note_text],
+                            separators=(",", ":"), ensure_ascii=False)
+    event_id = hashlib.sha256(event_json.encode()).hexdigest()
+    return {
+        "id":         event_id,
+        "pubkey":     pubkey,
+        "created_at": created_at,
+        "kind":       kind,
+        "tags":       tags,
+        "content":    note_text,
+        "sig":        pk.sign(bytes.fromhex(event_id)).hex(),
+    }
+
+
+def broadcast_event(event, relays=None):
+    """Send an already signed event. Returns (accepted, results): how many
+    relays answered OK-true, and {relay: (ok, detail)}.
+
+    publish_to_nostr returns the event id whether or not any relay took the
+    event, a contract its sixteen callers were written against. A caller that
+    must know the note is readable somewhere before it records the publish
+    uses sign_event and this instead. Relays default as publish_to_nostr's do
+    for a kind 1: the author's kind 10002 outbox, then NOSTR_RELAYS."""
+    if relays is None:
+        if event.get("kind") != 1:
+            raise RuntimeError("broadcast_event resolves relays for kind 1 only; pass relays=")
+        relays = list(dict.fromkeys(get_outbox_relays(event["pubkey"]) + NOSTR_RELAYS))
+    msg = json.dumps(["EVENT", event])
+    accepted, results = 0, {}
+    for relay in relays:
+        ok, detail = _send_event(relay, msg)
+        retried = False
+        if not ok and detail.startswith("!"):
+            retried = True
+            time.sleep(2)
+            ok, detail = _send_event(relay, msg)
+        accepted += 1 if ok else 0
+        results[relay] = (ok, detail)
+        note = detail.removeprefix("!") if not ok else ""
+        if retried:
+            note = (note + " " if note else "") + "(after retry)"
+        print(f"    {'✓' if ok else '✗'} {relay.split('/')[2]}{': ' + note if note else ''}")
+    return accepted, results
+
+
 def publish_to_nostr(note_text, nsec, reply_to_event_id=None, relays=None, extra_tags=None, kind=1, created_at=None, return_event=False):
     """Sign and broadcast a Nostr event. Returns the event_id on success, None on failure.
     kind defaults to 1 (text note); pass kind=3 for a contact list, etc.

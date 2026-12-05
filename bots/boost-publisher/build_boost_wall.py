@@ -629,6 +629,18 @@ def main():
 
     pe_dirty = False
     index = None
+
+    # Before any pass that looks for notes: a pairing forgotten here must be
+    # forgotten in published_events too, or the donor pass below reads the
+    # note id back from there and attaches it again.
+    for ph, nid, kept in boost_wall.one_note_per_record(wall, sats_rows):
+        print(f"  booster's note {nid[:12]}… was on two records; {(kept or '?')[:12]}… keeps it, "
+              f"{(ph or '?')[:12]}… goes back to its own")
+        pe = published_events.get(ph) or {}
+        if pe.get("donor_note_id") == nid:
+            for k in ("donor_note_id", "donor_match", "donor_pubkey"):
+                pe.pop(k, None)
+            pe_dirty = True
     if args.donor_days > 0:
         print(f"\nDonor notes — boosts settled in the last {args.donor_days} days")
         since_ts = int(time.time()) - args.donor_days * 86400
@@ -642,7 +654,7 @@ def main():
             wall, published_events, sats_rows, index,
             set_donor_note=boost_wall.set_donor_note, since_ts=since_ts)
         donor_notes.print_stats(stats)
-        pe_dirty = sum(stats["attached"].values()) > 0
+        pe_dirty = pe_dirty or sum(stats["attached"].values()) > 0
 
     report = None
     if not args.no_ledger:

@@ -111,6 +111,9 @@ DONOR_RELAYS = list(dict.fromkeys(
 APP_TIER = "sats+app"
 ATTRIBUTING_TIERS = {"npub+message", "npub", "sats+message", "message", APP_TIER}
 DONOR_FIELDS = ("donor_note_id", "donor_match", "donor_event")
+# The ways in that name the note outright (the receipt's share note, live or
+# found later by its session), as against a match by resemblance.
+OWN_NOTE_MATCHES = ("receipt", "session")
 
 # Sources whose donor note is the comment itself (rule 5). A website boost's
 # share note never carries the message ("Just boosted ⚡ … for Ep. N"), and a
@@ -412,6 +415,46 @@ def index_match(records, info, settled_ts, consumed=None):
     return m, how, None
 
 
+def reserve_notes(boosts, indexed=None, events=None):
+    """{note id: owner} for the notes that are spoken for before any boost of a
+    batch is matched. Matching goes payment by payment, oldest first, and the
+    weaker tiers (same message, same sats) would otherwise hand a note to an
+    earlier payment that only resembles it.
+
+    `boosts` is [(info, a note id known to be this payment's, or None)]: the
+    receipt's share note, which belongs to the payment whose receipt names
+    it, ("ph", hash). A note signed by a booster some payment of the batch
+    names, inside that payment's window, belongs to that booster's payments,
+    ("npub", npub): a "#freesamourai" keysend with no npub took the note of a
+    Fountain boost that said the same four minutes later (2026-11-09, found
+    on the boost bot's replay). `indexed` is OnlyBoosts index records,
+    `events` raw events by id; either may be missing."""
+    owners = {}
+    for info, own_id in boosts:
+        if own_id:
+            owners[own_id] = ("ph", info.get("payment_hash"))
+    for info, _ in boosts:
+        npub = info.get("sender_npub")
+        settled = _ts(info.get("settled_at"))
+        if not npub or settled is None:
+            continue
+        pk = info.get("sender_pubkey_hex") or npub_hex(npub)
+        near = lambda ts: abs(int(ts or 0) - settled) <= cov.MATCH_WINDOW_SEC
+        for r in indexed or []:
+            if (r.get("booster") or {}).get("npub") == npub and near(r.get("ts")):
+                owners.setdefault(r.get("id"), ("npub", npub))
+        for eid, ev in (events or {}).items():
+            if pk and ev.get("pubkey") == pk and near(ev.get("created_at")):
+                owners.setdefault(eid, ("npub", npub))
+    return owners
+
+
+def barred_for(owners, info):
+    """The reserved notes this boost may not take."""
+    mine = {("ph", info.get("payment_hash")), ("npub", info.get("sender_npub"))}
+    return {nid for nid, owner in owners.items() if owner not in mine}
+
+
 def website_session_note(payment_hash, boost_session=None, cache=None, relays=None):
     """The website donor's share note for a payment, by the receipt chain:
     boostagram (#d=payment_hash) → boost_session → receipts (#d=session) →
@@ -491,6 +534,21 @@ def attach_donor_notes(wall, published_events, rows_by_ph, index_records, *,
     donor_recs = donor_records(index_records) if index_records is not None else None
     pending = {}   # note id -> (event id, info, how)
     bursts = defaultdict(list)   # npub -> [(event id, info, settled ts)] (rule 4)
+    # Spoken for before the walk (reserve_notes): every payment the wall
+    # holds counts, already paired or not, since the walk is oldest first and
+    # the note's real payment may be the later one.
+    batch = []
+    for rec in wall.values():
+        ph = rec.get("payment_hash")
+        if not ph:
+            continue
+        row = rows_by_ph.get(ph) or {}
+        merged = dict(rec)
+        merged.update({k: v for k, v in row.items() if v not in ("", None)})
+        pe = published_events.get(ph) or {}
+        own = pe.get("donor_note_id") if pe.get("donor_match") in OWN_NOTE_MATCHES else None
+        batch.append((row_info(merged), own))
+    owners = reserve_notes(batch, donor_recs)
 
     def _apply(eid, info, d):
         rec = wall[eid]
@@ -554,8 +612,9 @@ def attach_donor_notes(wall, published_events, rows_by_ph, index_records, *,
         if donor_recs is None:
             stats["unmatched"]["index unavailable"] += 1
             continue
-        m, how, why = index_match(donor_recs, info, ts, consumed)
+        m, how, why = index_match(donor_recs, info, ts, consumed | barred_for(owners, info))
         if m:
+            consumed.add(m["id"])
             pending[m["id"]] = (eid, info, how)
         else:
             src = info.get("source") or "?"

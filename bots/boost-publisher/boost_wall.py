@@ -392,6 +392,64 @@ def upsert(wall, rec):
     return new_key
 
 
+# How sure each way of pairing a note with a payment is, surest first. The
+# receipt names its note outright; the rest are resemblances, in the order
+# donor_notes ranks them.
+_MATCH_RANK = {"receipt": 0, "session": 0, "npub+message": 1, "npub": 2,
+               "sats+message": 3, "sats+app": 4, "message": 5}
+
+
+def one_note_per_record(wall, rows=None):
+    """A booster's note sits on one record. Where two records carry the same
+    note, the surer pairing keeps it (then the payment nearest the note in
+    time) and the other record goes back to what it has without one: its show
+    note, or the ledger alone. Returns [(payment hash that lost the note, note
+    id, payment hash that kept it)], for the caller to forget the pairing in
+    published_events.json as well, or the next donor pass puts it back.
+
+    The publisher matched payment by payment with no memory of the run
+    before, so a second boost by one person minutes after their first took
+    the first one's note, and a keysend with no npub took a Fountain boost's
+    note on the message alone (three such pairs on the wall, 2026-12-05).
+
+    `rows` is the ledger by payment hash: a record left with no show note
+    gets its `sender_npub` back from there, since settle_kind may have filled
+    a blank one from the note it no longer holds."""
+    holders = {}
+    for key, rec in wall.items():
+        nid = rec.get("donor_note_id") or (rec.get("donor_event") or {}).get("id")
+        if nid:
+            holders.setdefault(nid, []).append(key)
+
+    def rank(key):
+        rec = wall[key]
+        note_ts = (rec.get("donor_event") or {}).get("created_at")
+        settled = _settled_ts(rec)
+        gap = abs(settled - note_ts) if settled is not None and note_ts else float("inf")
+        return (_MATCH_RANK.get(rec.get("donor_match"), 9), gap, key)
+
+    dropped = []
+    for nid, keys in holders.items():
+        if len(keys) < 2:
+            continue
+        keep = min(keys, key=rank)
+        for key in keys:
+            if key == keep:
+                continue
+            rec = wall.pop(key)
+            for f in DONOR_FIELDS:
+                rec.pop(f, None)
+            if not rec.get("event") and rows is not None:
+                npub = (rows.get(rec.get("payment_hash")) or {}).get("sender_npub")
+                if npub:
+                    rec["sender_npub"] = npub
+                else:
+                    rec.pop("sender_npub", None)
+            wall[card_key(rec) or key] = rec
+            dropped.append((rec.get("payment_hash"), nid, wall[keep].get("payment_hash")))
+    return dropped
+
+
 def sort_key(rec):
     """Newest first by the PAYMENT's settled_at, falling back to the show
     note's created_at for the records with no payment behind them. Not the

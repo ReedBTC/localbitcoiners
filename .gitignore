@@ -32,6 +32,10 @@ bots/**/last_seen.txt.bak
 bots/sats-log/unrouted.csv
 bots/**/published_events.json
 bots/**/published_events.json.bak
+bots/**/published_events.json.tmp
+# The boost bot's signed-but-unconfirmed notes (see local_bitcoiners_boostbot.py)
+bots/**/boostbot_pending.json
+bots/**/boostbot_pending.json.tmp
 bots/**/donation_events.json
 bots/**/boostleaders_by_episode.csv
 bots/shared/lb_episode_ids.json

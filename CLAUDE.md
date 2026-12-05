@@ -584,6 +584,128 @@ boost page. Things that fail silently if missed:
   issues with stable titles, and **an open issue with that title suppresses
   the next one**, so close them once handled.
 
+## One wall record per boost, and the boost bot (lb-boost-bot, 2026-12-05)
+
+Reed's redesign of 2026-12-05: the megathread takes no new replies and
+everything already on the wall stays as it is; the show still posts a note
+for every boost, top-level, and "only include the NIP73 tags if the note
+isn't already on Nostr"; a boost with no show note still gets a card, from
+the booster's own note or from the ledger, and nothing is published to make
+one. Two halves, and the second is NOT live until Reed's cut-over go.
+
+**The wall** (`bots/boost-publisher/boost_wall.py`, `build_boost_wall.py`,
+`test_boost_wall_ledger.py`). `data/boost_wall.json` holds one record per
+boost, of three kinds, and LB-web's renderer is the other side of this
+contract:
+
+- **show note**: `event` present (a megathread reply for the past, a
+  top-level standalone or the site-signed share note going forward), with
+  `donor_event` beside it when the booster's own note is theirs.
+- **booster's note alone**: `donor_event`, no `event`, a non-blank
+  `sender_npub` equal to the note's signer.
+- **ledger alone**: `"ledger_only": true`, `payment_hash`, `settled_at`,
+  `sats > 0`, the cleaned `message`. The site prints "Not on Nostr" and no
+  action bar.
+
+The card id is `event.id`, else `donor_event.id`, else `"ph:" + payment_hash`;
+`EXCLUDED_EVENT_IDS` takes a `ph:<payment_hash>` entry to hide a card that
+has no note. `upsert` merges by card key and then by payment hash, so a show
+note arriving for a payment that had only a ledger row joins that record.
+`renderable_problem(rec)` is the contract's floor and `coverage_audit.py`
+counts a record it rejects as NO CARD. The daily build's ledger pass
+(`build_boost_wall.py`) is the backstop that gives every `kind: boost`
+ledger row a record; it never publishes.
+
+**A booster's note sits on one record** (`one_note_per_record` in
+`boost_wall.py`, run by the build before its donor passes). The publisher
+matched payment by payment with no memory of the run before, and three
+notes sat on two cards each on 2026-12-05. The surer pairing keeps the note
+(the receipt's own, then `_MATCH_RANK`, then the nearer payment), the other
+record goes back to its show note, and the build forgets the pairing in
+`published_events.json` in the same run; skip that and the next donor pass
+reads the id back and attaches it again.
+
+**The boost bot** (`bots/boost-publisher/local_bitcoiners_boostbot.py`,
+`test_boostbot.py`; `DRY_RUN = True` and `--live` both gate a publish). It
+replaces `local_bitcoiners_boosts.py` at the cut-over and shares its
+`last_seen.txt` and `published_events.json`, so **the two must never run
+live together**. Things that fail silently if missed:
+
+- **The deciding is OnlyBoosts' code, vendored unedited**
+  (`bots/shared/ob_boostbot/coverage.py` and `boostagram.py` at the commit
+  in `ob_boostbot/PIN`, loaded by `bots/shared/ob_engine.py`). Never edit
+  the vendored files; move the PIN and re-copy. `test_ob_engine.py` fails
+  on drift against `~/onlyboosts`, and fails when the one shim
+  (`message_agreement`, until OnlyBoosts merges its `mention_containment`)
+  should be deleted.
+- **Five outcomes, one switch for the tags.** `judge()` turns the engine's
+  decision and one look at Nostr (`Look`: the OnlyBoosts index plus one
+  parallel sweep of the relays under the show's guid) into COVERED (a note
+  for the boost exists: publish with zap tags only), TAGGED (none exists:
+  `build_podcast_guid_tags` + `build_boost_claim_tags`, both or neither),
+  PLAIN, HOLD, or SITE (the website already posted the note with the show's
+  key; publish nothing). The old publisher put `i`/`k` on every standalone;
+  doing that again counts every Fountain and website boost twice on
+  OnlyBoosts.
+- **"Could not look" is neither answer.** A sweep that fails `sweep_ok`
+  (relay.fountain.fm silent, or under half the relays answering), or the
+  index down for a payment with no npub (a Fountain note states no amount;
+  only the index knows it), is HOLD until `LAST_LOOK_RETRY_SEC` (1 h), then
+  PLAIN. Never TAGGED (a double count that cannot be unpublished) and never
+  COVERED (OnlyBoosts' bug of the same day, their `e885c684`).
+- **Two LB rules sit on top of the engine's match, and both were found on
+  the replay of 2026-12-05.** The engine matches payment by payment, oldest
+  first. `reserve()` (`donor_notes.reserve_notes`, which the wall's donor
+  pass uses too) reads the whole batch first (payments that will be held
+  included) and gives every note signed by a booster some payment names to
+  that booster's payments only, and a receipt's share note to its own
+  payment only: a "#freesamourai" keysend with no npub had taken the note
+  of a Fountain boost that said the same four minutes later.
+  `another_boosts()` is `donor_notes` rule 5 applied to the tag decision: on
+  a Fountain boost, a matched note whose comment is not the boost's comment
+  is barred and the match is asked again (two boosts two minutes apart, one
+  with a comment and one without, had been paired crosswise). Without
+  either, one boost goes out untagged with no note anywhere and the other
+  is tagged beside its own note.
+- **The hold is the engine's 300 s**, not the publisher's 20 and 60
+  minutes: measured 2026-12-05 over the wall's 492 booster notes, the latest
+  landed 187 s after its payment.
+- **A hold never stops the batch.** Held payments pin the cursor
+  (`cursor_behind_held`) and `published_events.json` keeps the re-walk from
+  publishing twice. The publisher's `break` held every later boost behind
+  one slow one.
+- **Signed once.** `sign_event` then the pending file
+  (`boostbot_pending.json`) then `broadcast_event`; a note no relay
+  accepted is sent again as the SAME event and its payment is held.
+  `publish_to_nostr` reports success with zero relays, which is why the bot
+  does not use it.
+- **`amount_is_exact` is honest to the engine** (divisor 1.0, and a keysend
+  only when its boostagram carries a total), and
+  `CLAIM_ESTIMATED_AMOUNTS = True` keeps the show's practice of tagging its
+  best figure. Turning it off sends every estimated boost out PLAIN.
+
+**The payment descriptor** (`read_boost_descriptor` /
+`apply_boost_descriptor` / `_classify_bolt11_boost` in
+`bots/shared/boost_formatter.py`, the engine's `boostagram` reader). An
+`rss::payment::boost <url>` memo's page answers with an `x-rss-payment`
+header naming the feed guid, the item guid, the booster's npub and the
+whole amount. Another feed's guid is a refusal on the spot; ours confirms
+the show without the page scrape and fills a missing npub, episode and
+exact total. Measured on all 306 such payments since 2026-08-18: 136 of
+136 ledger rows name our feed, all 168 other-show payments name another,
+two (truefans.fm) carry none and fall through to the old path. The tests
+stub `fetch_boost_descriptor`; a new test that classifies a boost memo
+without the stub goes to the network.
+
+**Fountain lists the show's own notes as comments.** Every note carrying an
+episode's `i` tags shows up in that episode's Fountain comment list, the
+show's boost notes among them (`type: POST`, no `satoshis`), and such a note
+quotes the booster's message. `lookup_fountain_sender` ignores a comment by
+the show's key unless it has `satoshis`; before that its substring fallback
+returned the show as the booster and the show's whole note as the message.
+Four old ledger rows carry that damage (Ep. 007 three times on 2026-04-21,
+Ep. 009 on 2026-05-02).
+
 ## Backfilled rows in the sats ledger
 
 Some `data/sats.csv` rows record boosts that were **sent but never arrived** —
