@@ -17,13 +17,13 @@ anything on a bot's path. `coverage.py` does `from boostagram import
 settled_ts`, so `boostagram` is registered under that name only while
 `coverage.py` executes.
 
-ONE SHIM, marked below. Everything else is OnlyBoosts' code as written.
+No shim: since the pin moved to OnlyBoosts' merge 708daa57 (2026-12-05) the
+engine carries the mention rule itself (`mention_containment`), the last thing
+this loader used to patch in. Everything is OnlyBoosts' code as written.
 """
 import importlib.util
 import sys
 from pathlib import Path
-
-import onlyboosts_coverage as _lb_coverage
 
 _DIR = Path(__file__).resolve().parent / "ob_boostbot"
 PIN = (_DIR / "PIN").read_text().split()[0]
@@ -49,18 +49,3 @@ finally:
         del sys.modules["boostagram"]
     else:
         sys.modules["boostagram"] = _shadowed
-
-# --- SHIM (remove when the pin moves past OnlyBoosts' merge of 32a09cf1) ----
-# At the pin, coverage.message_agreement has no mention containment: a payment
-# message that says "@Name" does not agree with a note that says
-# "nostr:npub1…" for the same person, and the bot would post a second, tagged
-# note beside the booster's own. Local Bitcoiners has carried that rule since
-# 2026-10-29 (donor notes rule 6); OnlyBoosts took it on branch
-# boostbot-own-notes (32a09cf1). Until that is merged and the pin moves, the
-# vendored module calls ours. test_ob_engine.py fails once the vendored
-# coverage.py has a mention_containment of its own, which is the cue to delete
-# these lines.
-SHIMMED = not hasattr(coverage, "mention_containment")
-if SHIMMED:
-    coverage.message_agreement = _lb_coverage.message_agreement
-# --- END SHIM ---------------------------------------------------------------

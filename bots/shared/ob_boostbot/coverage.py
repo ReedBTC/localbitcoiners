@@ -34,7 +34,15 @@ What differs from LB's copy, and why:
     edge (/api/sign-boost), and that note is the payment's note; LB excluded
     its own key, which here would publish a second note for every site boost
     that pays onlyboosts@getalby.com. The box bot's own notes are kept out of
-    the way by its payment-hash state, not by their author.
+    the way by its payment-hash state, not by their author: `scope["own_ids"]`
+    holds the event ids it published for OTHER payments (state_published.json
+    plus this run's), and neither the index nor the relays may offer one as
+    the note for a boost being decided. Without it, two listeners' same-size
+    boosts to one episode within the match window, either message blank or
+    under MIN_MESSAGE_MATCH_CHARS, read as one: the first one's claim matched
+    the second on the `sats` tier, in the index or at the last look, and the
+    second never got a note (LB-back's probe, 2026-12-05). A site-signed note
+    is never in that file, so it still counts.
 """
 import json
 import re
@@ -58,6 +66,10 @@ _NO_MESSAGE = {"", "undefined"}
 HOLD_WINDOW_SEC = 300
 HOLD_WINDOW_IDENTIFIED_SEC = 300
 QUERY_PAD_SEC = 1800
+# How long a boost whose last look could not be made is asked again before it
+# is published untagged (for readers, never counted). A claim is worth an
+# outage's wait; a boost left unpublished forever is not.
+LAST_LOOK_RETRY_SEC = 3600
 RELAY_LIMIT = 500
 PAGE_LIMIT = 100
 MAX_PAGES = 5
@@ -78,12 +90,46 @@ def _norm_message(s):
     return s
 
 
+# A mention reaches the two sides in different clothes. The signed note has
+# `nostr:npub1…`; the payment's copy (a BoostMeBuddy or BoostMeBitch
+# boostagram) keeps what the donor saw on screen, "@Business Cat". Lifted
+# as it stands from LB's onlyboosts_coverage.py (LB-back, 2026-12-05), where
+# an "@Name" boost read as a positive disagreement with the donor's own note
+# and was claimed a second time (LB, 2026-10-29).
+MENTION_RE = r"nostr:n(?:pub|profile)1[02-9ac-hj-np-z]+"
+MAX_MENTIONS = 6
+MAX_NAME_WORDS = 5      # a display name as BoostMeBuddy prints it after "@"
+
+
+def mention_containment(a, b):
+    """`a` (the payment's message) appears in `b` (the note) once each "@Name"
+    in `a` is allowed to stand for a `nostr:` mention in `b`. Both arguments
+    are already normalised (whitespace collapsed, casefolded). The name after
+    an "@" is one to five words and the text after the name must follow the
+    mention. A changed word right after a name reads as part of the name, so
+    this is corroboration beside the other signals, never proof on its own."""
+    parts = a.split("@")
+    if len(parts) < 2 or len(parts) - 1 > MAX_MENTIONS:
+        return False
+    pattern = re.escape(parts[0])
+    for g in parts[1:]:
+        words = g.split(" ")
+        rests = []
+        for k in range(1, min(len(words), MAX_NAME_WORDS) + 1):
+            rest = " ".join(words[k:])
+            rests.append(re.escape(" " + rest) if rest else "")
+        pattern += MENTION_RE + "(?:" + "|".join(rests) + ")"
+    return re.search(pattern, b) is not None
+
+
 def message_agreement(payment_message, note_text):
-    """True / False when both sides carry a usable message, None otherwise."""
+    """True / False when both sides carry a usable message, None otherwise.
+    The mention form last: an "@Name" in the payment agrees with a `nostr:`
+    mention in the note."""
     a, b = _norm_message(payment_message), _norm_message(note_text)
     if not a or not b:
         return None
-    return a in b or b in a
+    return a in b or b in a or mention_containment(a, b)
 
 
 def _get(url, timeout):
@@ -129,6 +175,37 @@ def _episode_conflict(record_item_guid, info):
     return bool(record_item_guid and mine and record_item_guid not in mine)
 
 
+def _sats_far(a, b):
+    """Two figures for one payment that cannot be the same boost: both known
+    and apart by more than a sat and 3% (the collector's dedupe tolerance)."""
+    if a is None or b is None:
+        return False
+    return abs(a - b) > max(1, 0.03 * max(a, b))
+
+
+def _reserved_for_another(scope, info, npub, pk, ts):
+    """A note signed by a booster whom another payment in this run names,
+    inside that payment's match window, belongs to that booster's payments
+    only. Without it an anonymous payment with the same message took a named
+    booster's note on the `message` tier, and the named one, finding nothing,
+    was claimed (LB-back's replay, Ep. 015, 2026-11-09: "#freesamourai").
+    `scope["reserved"]` is [{"npub", "pk", "settled"}] for every identified
+    boost the run read, held ones included, so it holds across the hold."""
+    mine_npub, mine_pk = info.get("sender_npub"), info.get("sender_pubkey_hex")
+    try:
+        ts = int(ts or 0)
+    except (TypeError, ValueError):
+        return False
+    for r in scope.get("reserved") or ():
+        if not ((npub and r.get("npub") == npub) or (pk and r.get("pk") == pk)):
+            continue
+        if (mine_npub and r.get("npub") == mine_npub) or (mine_pk and r.get("pk") == mine_pk):
+            continue                      # the booster's own payment: never barred
+        if abs(ts - r["settled"]) <= MATCH_WINDOW_SEC:
+            return True
+    return False
+
+
 def _record_item(r):
     return ((r.get("episode") or {}).get("guid")) or None
 
@@ -145,10 +222,11 @@ def find_match(records, info, settled, scope, consumed=None):
     total_sats = info.get("total_sats") if info.get("amount_verified") else None
     message = info.get("message")
     own = scope.get("show_pubkey")
+    own_ids = scope.get("own_ids") or ()
 
     def _candidates():
         for r in records:
-            if r.get("id") in consumed:
+            if r.get("id") in consumed or r.get("id") in own_ids:
                 continue
             booster = r.get("booster") or {}
             if own and booster.get("pk") == own:
@@ -160,6 +238,8 @@ def find_match(records, info, settled, scope, consumed=None):
                 continue
             if _episode_conflict(_record_item(r), info):
                 continue
+            if _reserved_for_another(scope, info, booster.get("npub"), booster.get("pk"), r.get("ts")):
+                continue
             yield r, booster, message_agreement(message, r.get("msg"))
 
     if npub:
@@ -168,7 +248,13 @@ def find_match(records, info, settled, scope, consumed=None):
             if agree:
                 return r, "npub+message"
         for r, agree in mine:
-            if not (agree is False and r.get("sats") != total_sats):
+            # Without agreeing words the figure must not contradict: a
+            # booster's 500 with a comment took their own 2,000-sat note with
+            # none, and the 2,000 was claimed (LB-back's replay, Ep. 031).
+            if agree is False:
+                if r.get("sats") == total_sats:
+                    return r, "npub"
+            elif not _sats_far(r.get("sats"), total_sats):
                 return r, "npub"
     if total_sats:
         for r, _, agree in _candidates():
@@ -220,6 +306,7 @@ def relay_note_for(info, settled, scope, relays, query_relay):
     message = info.get("message")
     mine = info.get("item_guids") or set()
     own = scope.get("show_pubkey")
+    own_ids = scope.get("own_ids") or ()
     for relay in relays:
         try:
             events = query_relay(relay, filt) or []
@@ -229,7 +316,9 @@ def relay_note_for(info, settled, scope, relays, query_relay):
             # The note we are looking for may be past the limit.
             return {"id": "truncated"}, f"{relay} returned its limit of {RELAY_LIMIT}; cannot rule a note out"
         for ev in events:
-            if own and ev.get("pubkey") == own:
+            if (own and ev.get("pubkey") == own) or ev.get("id") in own_ids:
+                continue
+            if _reserved_for_another(scope, info, None, ev.get("pubkey"), ev.get("created_at")):
                 continue
             items = _event_item_guids(ev)
             if items and mine and not (items & mine):
@@ -259,19 +348,25 @@ def relay_note_for(info, settled, scope, relays, query_relay):
 
 
 def verify_before_claim(info, scope, relays=None, query_relay=None, fetch=fetch_indexed):
-    """The last look before an irreversible claim. (True, why) to claim."""
+    """The last look before an irreversible claim. (ok, why): True to claim,
+    False when a note covers the boost, None when the look could not be made
+    (the index unreachable, a relay at its limit). None is "could not tell",
+    never "somebody covered it": the caller asks again later rather than
+    filing the boost as covered (LB-back, 2026-12-05)."""
     settled = _ts(info.get("settled_at"))
     if settled is None:
         return False, "no parseable settledAt"
     try:
         fresh = fetch(settled - QUERY_PAD_SEC, scope["guids"])
     except CoverageUnavailable as e:
-        return False, f"OnlyBoosts unreachable on re-check ({e}) — not claiming"
+        return None, f"OnlyBoosts unreachable on re-check ({e})"
     match, how = find_match(fresh, info, settled, scope)
     if match:
         return False, f"indexed since the batch query (matched on {how}, {match['id'][:12]}...)"
     if relays and query_relay:
         ev, why = relay_note_for(info, settled, scope, relays, query_relay)
+        if ev and ev.get("id") == "truncated":
+            return None, why
         if ev:
             return False, f"a note for this boost is on Nostr but not indexed — {why}"
     return True, "no note for this boost on the index or the relays"

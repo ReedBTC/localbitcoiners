@@ -635,9 +635,9 @@ live together**. Things that fail silently if missed:
   (`bots/shared/ob_boostbot/coverage.py` and `boostagram.py` at the commit
   in `ob_boostbot/PIN`, loaded by `bots/shared/ob_engine.py`). Never edit
   the vendored files; move the PIN and re-copy. `test_ob_engine.py` fails
-  on drift against `~/onlyboosts`, and fails when the one shim
-  (`message_agreement`, until OnlyBoosts merges its `mention_containment`)
-  should be deleted.
+  on drift against `~/onlyboosts`. There is no shim since the pin moved to
+  OnlyBoosts' merge `708daa57` (2026-12-05), which carries the mention rule
+  the loader used to patch in.
 - **Five outcomes, one switch for the tags.** `judge()` turns the engine's
   decision and one look at Nostr (`Look`: the OnlyBoosts index plus one
   parallel sweep of the relays under the show's guid) into COVERED (a note

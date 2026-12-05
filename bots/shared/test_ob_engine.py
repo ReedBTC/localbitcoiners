@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The vendored OnlyBoosts boost bot engine (ob_boostbot/, loaded by
-ob_engine.py) is what its PIN says it is, and the one shim is still needed.
+ob_engine.py) is what its PIN says it is, and nothing is patched into it.
 
 Three things fail silently without this file: a vendored file edited in place
 (the next sync would undo the edit, or keep it and hide a real upstream
@@ -43,15 +43,13 @@ if (OB_REPO / ".git").exists():
 else:
     print(f"  SKIP  no OnlyBoosts checkout at {OB_REPO}; drift not checked")
 
-print("\nthe shim")
-if hasattr(cov, "mention_containment"):
-    check("the vendored coverage.py has its own mention containment: delete the shim in ob_engine.py",
-          not ob_engine.SHIMMED and "SHIM" not in (HERE / "ob_engine.py").read_text().split('"""', 2)[2])
-else:
-    check("the pin predates OnlyBoosts' mention containment, and the shim is on", ob_engine.SHIMMED)
-    check("an @Name in the payment agrees with a nostr: mention in the note",
-          cov.message_agreement("thanks @Rev for the great episode",
-                                "thanks nostr:npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzrqp4f for the great episode"))
+print("\nno shim")
+check("ob_engine.py patches nothing into the vendored engine",
+      not hasattr(ob_engine, "SHIMMED") and "SHIM" not in (HERE / "ob_engine.py").read_text().split('"""', 2)[2])
+check("the engine's own rule: an @Name in the payment agrees with a nostr: mention in the note",
+      hasattr(cov, "mention_containment") and
+      cov.message_agreement("thanks @Rev for the great episode",
+                            "thanks nostr:npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzrqp4f for the great episode"))
 
 print("\nthe engine through the adapter's eyes")
 T0 = 1_796_016_800
@@ -71,9 +69,8 @@ check("index down and old: untagged, never a claim", cov.decide(info, None, T0 +
 check("an estimated amount is never claimed by the engine",
       cov.decide(dict(info, amount_verified=False, sender_npub=None), [], T0 + 4000, scope)[0] == "untagged")
 # OnlyBoosts' message rule does not know LB's no-comment sentinel (they did
-# not take it, 2026-12-05); while the shim is on, LB's rule answers and folds
-# it. Either way the boost bot's engine_info hands the engine "" for it, and
-# this is the match that depends on that.
+# not take it, 2026-12-05). The boost bot's engine_info hands the engine ""
+# for it, and this is the match that depends on that.
 blank = dict(info, sender_npub=None, sender_pubkey_hex=None, message="")
 blank_note = dict(theirs, booster={"pk": "bb" * 32, "npub": "npub1bob"})
 check("a payment with no message matches a same-size blank note on the sats tier",
