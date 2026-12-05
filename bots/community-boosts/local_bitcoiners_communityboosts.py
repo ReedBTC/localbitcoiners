@@ -510,13 +510,22 @@ def main():
     # that no item_guid maps to conflicting URLs in practice; still logs a
     # warning if that ever turns out false, rather than trusting it silently.
     item_url_map = dict(state.get("item_url_map") or {})
+    url_conflicts, url_conflict_count = {}, 0
     for b in all_boosts:
         ig, url = b.get("item_guid"), b.get("item_url")
         if ig and url:
             prev = item_url_map.get(ig)
             if prev and prev != url:
-                print(f"  [warn] item_url_map conflict for {ig}: {prev!r} vs {url!r} — keeping newest")
+                url_conflicts.setdefault(ig, (prev, url))
+                url_conflict_count += 1
             item_url_map[ig] = url
+    if url_conflicts:
+        # One line per run, not one per boost: the same few episodes disagree
+        # on every pass (248 lines a run, 835,111 in a week of syslog, 2026-12-05).
+        ig, (prev, url) = next(iter(url_conflicts.items()))
+        print(f"  [warn] item_url_map: {url_conflict_count} conflict(s) on "
+              f"{len(url_conflicts)} item guid(s), keeping newest; "
+              f"first: {ig}: {prev!r} vs {url!r}")
     filled = 0
     for b in all_boosts:
         if not b.get("item_url") and b.get("item_guid") in item_url_map:
