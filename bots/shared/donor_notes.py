@@ -469,15 +469,18 @@ def _ts(s):
 
 def attach_donor_notes(wall, published_events, rows_by_ph, index_records, *,
                        set_donor_note, since_ts=None, website=True, cache=None,
-                       relays=None, fetch=True, log=print):
+                       relays=None, fetch=True, log=print, only=None):
     """Find and attach donor notes for every wall record with a payment behind
     it and no `donor_event` yet. Mutates `wall` and `published_events` in
     memory; the caller writes (or doesn't — the backfill's dry run).
 
     `index_records` is the OnlyBoosts index for the span (None = unavailable:
     the session join and the fetch of already-known ids still run). Records
-    settled before `since_ts` are left alone. Returns a stats dict whose
-    `review` list is what a human should look at."""
+    settled before `since_ts` are left alone, and so are records `only`
+    (a predicate on the record) turns down: the wall build's whole-span pass
+    looks at the records with no show note and leaves the rest as they are.
+    The keys of `wall` are handles; nothing here reads them as event ids.
+    Returns a stats dict whose `review` list is what a human should look at."""
     relays = relays or DONOR_RELAYS
     cache = cache if cache is not None else make_cache()
     stats = {"_wall": wall, "candidates": 0, "attached": Counter(), "by_source": Counter(),
@@ -510,6 +513,8 @@ def attach_donor_notes(wall, published_events, rows_by_ph, index_records, *,
             continue
         if rec.get("donor_event"):
             stats["already"] += 1
+            continue
+        if only is not None and not only(rec):
             continue
         row = rows_by_ph.get(ph) or {}
         merged = dict(rec)
