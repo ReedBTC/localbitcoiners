@@ -49,6 +49,15 @@ the site derives the same key by the same rule (LB-web's contract,
     id. The `ph:` form hides the boost whatever kind its record is, and is
     the only form that can hide a kind 2 or 3 record.
 
+THE FILE'S INVARIANT (invariant_problems, enforced by save_wall, 2026-12-05):
+no two records share a payment hash and no two records carry the same
+booster's note. The site keeps the first card it takes for a payment and
+drops the rest, so a second record for a payment is a card that silently
+goes missing there; save_wall refuses to write such a file (WallInvariantError,
+nothing written) rather than leave the site to pick. A corrected note for a
+boost therefore REPLACES that record's `event` in place; it is never a
+second record for the same payment.
+
 The payment-side fields are ABSENT (not null) on the thread root, on notes
 Reed published by hand, and on replies from other people — all of which the
 website renders and so all of which stay here, exactly as they were.
@@ -79,6 +88,7 @@ The ledger pass is what makes "every boost has a card" a property of the
 file rather than of the publisher having run without a hitch.
 """
 
+import csv
 import json
 import sys
 from datetime import datetime
@@ -369,7 +379,9 @@ def upsert(wall, rec):
     record (and re-keys it) instead of becoming a second card, and a ledger
     row arriving for a payment that already has a card changes nothing but
     the fields it brings. Two records that both carry a show note are never
-    merged, whatever their hashes say."""
+    merged, whatever their hashes say: which of two published notes is the
+    boost's is not this function's to guess, and save_wall refuses the pair
+    (invariant_problems), so it surfaces instead of costing a card."""
     key = card_key(rec)
     if not key:
         return None
@@ -464,22 +476,121 @@ def sort_key(rec):
     return (-ts, card_key(rec) or "")
 
 
-def save_wall(wall, path=None):
-    """Write newest-first (see sort_key) so the output is byte-stable across
-    runs (an unstable sort would make every push a full-file diff for no
-    reason). Keys are recomputed from the records: a record that changed kind
-    during the run is written under what it is now, once."""
-    p = Path(path or WALL_PATH)
-    p.parent.mkdir(parents=True, exist_ok=True)
+class WallInvariantError(ValueError):
+    """save_wall was asked to write a file that breaks the wall's invariant."""
+
+
+def _note_ids(rec):
+    return {x for x in (rec.get("donor_note_id"), (rec.get("donor_event") or {}).get("id")) if x}
+
+
+def invariant_problems(records):
+    """What breaks the file's invariant, as a list of sentences; empty when
+    it holds. `records` is a wall dict or any iterable of records.
+
+      - no two records share a payment hash
+      - no two records carry the same booster's note (by `donor_event.id`
+        or `donor_note_id`, so a known-not-fetched id counts)
+
+    The site settles such pairs by the order it takes cards in, and whichever
+    record loses is a boost with no card (LB-web and the Coordinator,
+    2026-12-05). Today's writers cannot produce the first through upsert
+    except with two show notes for one payment, and one_note_per_record
+    undoes the second; this is the check that neither assumption has to be
+    trusted."""
+    recs = list(records.values()) if isinstance(records, dict) else list(records)
+    by_hash, by_note = {}, {}
+    for rec in recs:
+        key = card_key(rec) or "?"
+        if rec.get("payment_hash"):
+            by_hash.setdefault(rec["payment_hash"], []).append(key)
+        for nid in _note_ids(rec):
+            by_note.setdefault(nid, []).append(key)
+    out = []
+    for ph, keys in by_hash.items():
+        if len(keys) > 1:
+            out.append(f"payment {ph[:12]}… is on {len(keys)} records: "
+                       + ", ".join(k[:15] + "…" for k in keys))
+    for nid, keys in by_note.items():
+        if len(keys) > 1:
+            out.append(f"booster's note {nid[:12]}… is on {len(keys)} records: "
+                       + ", ".join(k[:15] + "…" for k in keys))
+    return out
+
+
+def records_to_write(wall):
+    """The records save_wall would write, in its order: kinds settled, hidden
+    ones dropped, newest first. Keys are recomputed from the records: a
+    record that changed kind during the run is written under what it is now,
+    once."""
     by_key = {}
     for rec in wall.values():
         settle_kind(rec)
         key = card_key(rec)
         if key and not is_excluded(rec):
             by_key[key] = rec
-    records = sorted(by_key.values(), key=sort_key)
+    return sorted(by_key.values(), key=sort_key)
+
+
+def save_wall(wall, path=None):
+    """Write newest-first (see sort_key) so the output is byte-stable across
+    runs (an unstable sort would make every push a full-file diff for no
+    reason). Raises WallInvariantError, with the file untouched, when the
+    records break the invariant; every writer saves through here, so the
+    file on disk and on the VPS never does."""
+    records = records_to_write(wall)
+    problems = invariant_problems(records)
+    if problems:
+        raise WallInvariantError("boost wall not written: " + "; ".join(problems))
+    p = Path(path or WALL_PATH)
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(records, separators=(",", ":"), ensure_ascii=False))
     return len(records), p.stat().st_size
+
+
+def forget_dropped_pairings(dropped, published_events):
+    """one_note_per_record's other half: the pairings it undid, forgotten in
+    published_events too (or the next donor pass reads the note id back and
+    attaches it again). Prints each; returns whether anything changed."""
+    dirty = False
+    for ph, nid, kept in dropped:
+        print(f"  booster's note {nid[:12]}… was on two records; {(kept or '?')[:12]}… keeps it, "
+              f"{(ph or '?')[:12]}… goes back to its own")
+        pe = (published_events or {}).get(ph)
+        if isinstance(pe, dict) and pe.get("donor_note_id") == nid:
+            for k in ("donor_note_id", "donor_match", "donor_pubkey"):
+                pe.pop(k, None)
+            dirty = True
+    return dirty
+
+
+def ledger_rows(path=None):
+    """data/sats.csv by payment hash; None when it cannot be read, which
+    one_note_per_record takes as "leave sender_npub alone"."""
+    try:
+        with Path(path or DATA_DIR / "sats.csv").open(newline="") as fh:
+            return {r["payment_hash"]: r for r in csv.DictReader(fh) if r.get("payment_hash")}
+    except OSError:
+        return None
+
+
+def save_wall_settled(wall, published_events=None, path=None, rows=None):
+    """save_wall for a writer that adds records as boosts arrive (the
+    publisher, the boost bot). Such a writer pairs a note with one payment at
+    a time, so it can hand a booster's note to a second record; that is
+    settled here the way the daily build settles it (one_note_per_record,
+    with the ledger for a record left without a note) before the file is
+    written. A payment on two records has no rule to settle it and still
+    raises WallInvariantError, the file untouched.
+
+    Returns (count, size, pe_dirty); pe_dirty means published_events lost a
+    pairing and the caller saves it."""
+    pe_dirty = False
+    if invariant_problems(records_to_write(wall)):
+        rows = rows if rows is not None else ledger_rows()
+        pe_dirty = forget_dropped_pairings(one_note_per_record(wall, rows), published_events)
+    count, size = save_wall(wall, path)
+    return count, size, pe_dirty
 
 
 def push_wall(config, path=None):

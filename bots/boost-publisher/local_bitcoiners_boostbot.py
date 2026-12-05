@@ -406,6 +406,7 @@ def main():
     pending = {} if dry else load_json(PENDING_FILE, {})
     wall = {} if dry else boost_wall.load_wall()
     wall_was_empty = not wall
+    wall_refused = False
     wall_dirty = False
 
     print(f"{'DRY RUN' if dry else 'LIVE'}: polling Alby Hub (last seen: {last_seen or 'none'})\n")
@@ -662,9 +663,20 @@ def main():
             print("\n[warn] the wall file could not be read; not writing it. The daily build "
                   "restores the records from published_events.json.")
         else:
-            count, size = boost_wall.save_wall(wall)
-            print(f"\n─── Boost wall ───\n  wrote {count} records ({size / 1024:.0f} KB)")
-            boost_wall.push_wall(config)
+            print("\n─── Boost wall ───")
+            try:
+                count, size, pe_dirty = boost_wall.save_wall_settled(wall, published_events)
+            except boost_wall.WallInvariantError as e:
+                # One record per payment is the file's invariant and the site
+                # depends on it. The file stays as it was; this run's notes are
+                # in published_events.json, which the daily build reads.
+                wall_refused = True
+                print(f"  [error] {e}")
+            else:
+                if pe_dirty:
+                    save_published(pe_file, published_events)
+                print(f"  wrote {count} records ({size / 1024:.0f} KB)")
+                boost_wall.push_wall(config)
 
     if report:
         print("\n─── This run ───")
@@ -681,7 +693,7 @@ def main():
     if follow and not dry:
         print(f"\n─── Follow-list update ───\n  {len(set(follow))} sender(s) this run")
         follow_all(follow, nsec, dry_run=False)
-    return 0
+    return 1 if wall_refused else 0     # non-zero raises the unit's OnFailure alert
 
 
 if __name__ == "__main__":

@@ -105,8 +105,10 @@ check("the show's note for that payment joins the record and re-keys it",
 bw.upsert(wall, bw.build_record(None, info=row("p9", msg="hello")))
 check("a ledger row for a payment that has a card adds no second one", list(wall) == ["bb" * 32])
 bw.upsert(wall, bw.build_record(show_ev("dd"), info=row("p9")))
-check("two show notes with one payment hash stay two records (website sibling legs)",
+check("two show notes with one payment hash are not merged; which is the boost's is not upsert's to guess",
       sorted(wall) == ["bb" * 32, "dd" * 32])
+check("…and the pair is what the invariant names",
+      len(bw.invariant_problems(wall)) == 1 and "payment p9" in bw.invariant_problems(wall)[0])
 wall = {}
 bw.upsert(wall, bw.build_record(show_ev("ee"), info=row("p5", sats=4269, npub=ALICE_NPUB)))
 bw.upsert(wall, bw.build_record(show_ev("ee")))
@@ -268,6 +270,94 @@ w2 = {}
 bbw.add_ledger_records(w2, {"e1": early["e1"]}, {})
 check("the before-the-thread guarantee is counted",
       bbw.ledger_report(w2, early, {})["before_thread"] == {"rows": 2, "with_record": 1})
+
+print("the file's invariant: one record per payment, a booster's note on one record")
+inv_note = signed(ALICE_KEY, "one note, two boosts", T0 + 60)
+inv_don = lambda how: {"donor_event": inv_note, "donor_note_id": inv_note["id"], "donor_match": how}
+
+
+def good_wall():
+    w = {}
+    bw.upsert(w, bw.build_record(show_ev("aa"), info=row("i1", npub=ALICE_NPUB, ts=T0 + 50), donor=inv_don("npub+message")))
+    bw.upsert(w, bw.build_record(show_ev("bb"), info=row("i2", ts=T0 + 4000)))
+    bw.upsert(w, bw.build_record(None, info=row("i3", ts=T0 + 8000)))
+    bw.upsert(w, bw.build_record(show_ev("ff")))            # the root, a correction: no payment
+    bw.upsert(w, bw.build_record(show_ev("f0")))
+    return w
+
+
+check("a wall of all three kinds, with payment-less notes, has no problem", bw.invariant_problems(good_wall()) == [])
+check("…as a dict or as the list the file holds",
+      bw.invariant_problems(bw.records_to_write(good_wall())) == [])
+with tempfile.TemporaryDirectory() as d:
+    out = Path(d) / "wall.json"
+    bw.save_wall(good_wall(), out)
+    good = out.read_bytes()
+
+    w = good_wall()
+    w["dd" * 32] = bw.build_record(show_ev("dd"), info=row("i2", ts=T0 + 4000))
+    probs = bw.invariant_problems(w)
+    check("a payment on two records is named", len(probs) == 1 and probs[0].startswith("payment i2"))
+    try:
+        bw.save_wall(w, out)
+        raised = False
+    except bw.WallInvariantError as e:
+        raised = "payment i2" in str(e)
+    check("save_wall refuses it", raised)
+    check("…and the file is as it was", out.read_bytes() == good)
+    try:
+        bw.save_wall_settled(w, {}, out, rows={})
+        raised = False
+    except bw.WallInvariantError:
+        raised = True
+    check("the live writers' save refuses it too: no rule settles two records for one payment",
+          raised and out.read_bytes() == good)
+
+    w = good_wall()
+    w["bb" * 32]["donor_note_id"] = inv_note["id"]          # known, not fetched: still the same note
+    w["bb" * 32]["donor_match"] = "npub"
+    probs = bw.invariant_problems(w)
+    check("a booster's note on two records is named, an id without its event included",
+          len(probs) == 1 and probs[0].startswith("booster's note " + inv_note["id"][:12]))
+    try:
+        bw.save_wall(w, out)
+        raised = False
+    except bw.WallInvariantError:
+        raised = True
+    check("save_wall refuses it", raised and out.read_bytes() == good)
+
+    old = set(bw.EXCLUDED_EVENT_IDS)
+    bw.EXCLUDED_EVENT_IDS.add("bb" * 32)
+    try:
+        check("a hidden record is not in the file, so it shares nothing",
+              bw.invariant_problems(bw.records_to_write(w)) == [] and bw.save_wall(w, out)[0] == 4)
+    finally:
+        bw.EXCLUDED_EVENT_IDS.clear()
+        bw.EXCLUDED_EVENT_IDS.update(old)
+
+    # What a live writer does with the note case: settle it as the build does.
+    w = good_wall()
+    w.pop("ph:i3")
+    bw.upsert(w, bw.build_record(None, info=row("i3", ts=T0 + 8000), donor=inv_don("sats+app")))
+    pe = {"i3": {"event_id": None, "donor_note_id": inv_note["id"], "donor_match": "sats+app", "donor_pubkey": ALICE},
+          "i1": {"donor_note_id": inv_note["id"], "donor_match": "npub+message"}}
+    check("(the setup: a noteless record took the note and its signer's npub)",
+          len(bw.invariant_problems(bw.records_to_write(w))) == 1
+          and {r["payment_hash"]: r for r in w.values() if r.get("payment_hash")}["i3"].get("sender_npub") == ALICE_NPUB)
+    n, _, pe_dirty = bw.save_wall_settled(w, pe, out, rows={"i3": row("i3", ts=T0 + 8000)})
+    saved = {r.get("payment_hash"): r for r in json.loads(out.read_text())}
+    check("the settled save writes, and the surer pairing kept the note",
+          n == 5 and saved["i1"]["donor_event"]["id"] == inv_note["id"] and "donor_event" not in saved["i3"])
+    check("the record that lost it is ledger-only again, without the npub the note had lent it",
+          saved["i3"].get("ledger_only") is True and "sender_npub" not in saved["i3"]
+          and "donor_note_id" not in saved["i3"])
+    check("the pairing is forgotten in published_events, and only that one",
+          pe_dirty and "donor_note_id" not in pe["i3"] and pe["i1"]["donor_note_id"] == inv_note["id"])
+    check("what it wrote holds the invariant", bw.invariant_problems(json.loads(out.read_text())) == [])
+    before = out.read_bytes()
+    n, _, pe_dirty = bw.save_wall_settled(bw.load_wall(out), pe, out, rows=None)
+    check("a wall with nothing to settle is saved as it is, published_events untouched",
+          not pe_dirty and out.read_bytes() == before)
 
 print("the whole-span donor pass leaves show records alone")
 a_note = signed(ALICE_KEY, "this one is mine", T0 + 2)

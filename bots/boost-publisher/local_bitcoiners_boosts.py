@@ -161,6 +161,7 @@ def main():
     published_events  = load_published_events()
     cache             = make_cache()
     wall              = boost_wall.load_wall()
+    wall_refused      = False
     wall_dirty        = False
 
     print(f"Polling Alby Hub... (last seen: {last_seen or 'none — processing all'})\n")
@@ -637,16 +638,28 @@ def main():
     # A push failure is logged inside push_file_to_vps, never fatal — the local
     # file is still correct and the next run (or a reconcile) re-pushes it.
     if wall_dirty and not DRY_RUN:
-        count, size = boost_wall.save_wall(wall)
         print(f"\n─── Boost wall ───")
-        print(f"  wrote {count} records ({size / 1024:.0f} KB) → data/{boost_wall.WALL_FILE}")
-        boost_wall.push_wall(config)
+        try:
+            count, size, pe_dirty = boost_wall.save_wall_settled(wall, published_events)
+        except boost_wall.WallInvariantError as e:
+            # The file stays as it was; the daily build rebuilds this run's
+            # records from published_events.json.
+            wall_refused = True
+            print(f"  [error] {e}")
+        else:
+            if pe_dirty:
+                save_published_events(published_events)
+            print(f"  wrote {count} records ({size / 1024:.0f} KB) → data/{boost_wall.WALL_FILE}")
+            boost_wall.push_wall(config)
 
     # Auto-follow any senders we identified this run who we're not already following.
     if nsec and npubs_to_follow:
         print(f"\n─── Follow-list update ───")
         print(f"  Senders this run: {len(npubs_to_follow)} ({len(set(npubs_to_follow))} unique)")
         follow_all(npubs_to_follow, nsec, dry_run=DRY_RUN)
+
+    if wall_refused:
+        sys.exit(1)     # raises the unit's OnFailure alert
 
 if __name__ == "__main__":
     main()

@@ -648,14 +648,9 @@ def main():
     # Before any pass that looks for notes: a pairing forgotten here must be
     # forgotten in published_events too, or the donor pass below reads the
     # note id back from there and attaches it again.
-    for ph, nid, kept in boost_wall.one_note_per_record(wall, sats_rows):
-        print(f"  booster's note {nid[:12]}… was on two records; {(kept or '?')[:12]}… keeps it, "
-              f"{(ph or '?')[:12]}… goes back to its own")
-        pe = published_events.get(ph) or {}
-        if pe.get("donor_note_id") == nid:
-            for k in ("donor_note_id", "donor_match", "donor_pubkey"):
-                pe.pop(k, None)
-            pe_dirty = True
+    if boost_wall.forget_dropped_pairings(
+            boost_wall.one_note_per_record(wall, sats_rows), published_events):
+        pe_dirty = True
     if args.donor_days > 0:
         print(f"\nDonor notes — boosts settled in the last {args.donor_days} days")
         since_ts = int(time.time()) - args.donor_days * 86400
@@ -721,6 +716,20 @@ def main():
         if args.report:
             Path(args.report).write_text(json.dumps(report, indent=1, ensure_ascii=False))
             print(f"  review list → {args.report}")
+
+    # The file's invariant, before anything is written, pushed or recorded:
+    # one record per payment, a booster's note on one record. The note half
+    # is settled once more first (the donor passes ran since the first time);
+    # a payment on two records has no rule to settle it and stops the build.
+    if boost_wall.forget_dropped_pairings(
+            boost_wall.one_note_per_record(wall, sats_rows), published_events):
+        pe_dirty = True
+    problems = boost_wall.invariant_problems(boost_wall.records_to_write(wall))
+    if problems:
+        print("\n[error] the wall breaks its invariant; nothing written, nothing pushed:")
+        for line in problems:
+            print(f"    {line}")
+        return 1
 
     if args.dry_run:
         print("\n[dry-run] nothing written")

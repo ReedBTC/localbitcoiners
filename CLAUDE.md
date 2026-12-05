@@ -625,6 +625,22 @@ record goes back to its show note, and the build forgets the pairing in
 `published_events.json` in the same run; skip that and the next donor pass
 reads the id back and attaches it again.
 
+**The file's invariant is enforced where it is written** (`invariant_problems`
+and `save_wall` in `boost_wall.py`, 2026-12-05, LB-web's ask after the
+Coordinator's review): no two records share a payment hash and no two
+records carry the same booster's note (`donor_event.id` or a bare
+`donor_note_id`). Records with no payment (the root, corrections,
+third-party replies) and hidden records are outside it. The site keeps the
+first card it takes for a payment and drops the rest, so a violation is a
+card lost without a word. `save_wall` raises `WallInvariantError` before it
+writes, the file untouched; the build settles a doubled note a second time
+and then exits 1 with nothing written or pushed; the publisher and the bot
+save through `save_wall_settled` (the one-note rule first), and on a
+refusal finish the run and exit 1, so `lb-bot-alert` opens an issue. A
+payment on two records has no rule to settle it and is fixed by hand.
+**A corrected note for a boost replaces that record's `event` in place**;
+it is never a second record for the same payment.
+
 **The boost bot** (`bots/boost-publisher/local_bitcoiners_boostbot.py`,
 `test_boostbot.py`; `DRY_RUN = True` and `--live` both gate a publish). It
 replaces `local_bitcoiners_boosts.py` at the cut-over and shares its
