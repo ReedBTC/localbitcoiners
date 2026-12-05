@@ -299,7 +299,7 @@ Sort + 1W/1M/All head. Things that fail silently if missed:
   own the first time it boosts. Colors are a fixed map (`appColorVar`);
   add one when a new app shows up grey.
 - **Two range windows are intentionally off by design; do not "fix" them.**
-  The 1M on the stats page's Biggest Boosts - Notes section is 33 days
+  The 1M on the stats page's Biggest Boosts section is 33 days
   (`MONTH_WINDOW_DAYS` in `stats-boosts.js`, an easter egg), and the 1W on
   `boosts.html` is 8 days (`WEEK_WINDOW_DAYS`, one day of overlap so Reed and
   Rev can find where they left off reading boosts on the show). Every other
@@ -317,6 +317,90 @@ Sort + 1W/1M/All head. Things that fail silently if missed:
   The `.pcast-range` / `.pcast-sort` CSS is copied per page (feeds, stats,
   boosts, supporters) with `--accent` / `--accent-d` / `--tint` set locally.
 
+## The boost wall without the megathread (boost-wall-records, lb-v110)
+
+Reed retired the boost megathread on 2026-12-05 ("the megathread was only
+for us"): the show still posts one kind-1 per boost, but not as a reply to
+the root, and a card is the booster's own note wherever one exists. The
+records already on the wall stay as they are. Reed also asked for
+"first class cards" for the boosts that never had a note (121 of them from
+2026-02-03 to 05-02, eleven more since), which until then were the episode
+pages' "Pre-Nostr Boosts Received" mini-cards and the stats page's "Biggest
+Pre-Nostr Boosts"; both sections are gone and those boosts are cards on
+the wall, the episode pages and Biggest Boosts. The bots build the file
+(`lb-boost-bot` in `~/localbitcoiners`); the file is the contract. Things
+that fail silently if missed:
+
+- **Three kinds of record** (`wallRecordKind` / `cardIdOf` in
+  `boost-record.js`, `scripts/test-boost-record.mjs`): `event` present is a
+  show record, card id `event.id` (a megathread reply, or since the
+  retirement the show's standalone); no `event` and a `donor_event` is the
+  booster's note alone, card id the donor note's id; neither, with
+  `ledger_only: true` and a payment hash, settled time and sats, is a ledger
+  card, id `"ph:" + payment_hash`. Anything else is not a card, and absence
+  alone never makes a ledger card. Hide a ledger card with its `ph:` id in
+  `EXCLUDED_NOTE_IDS`.
+- **The pages still read one list.** `fetchThreadFromBoostWall` returns the
+  megathread (placed by `buildThread` exactly as before) and `cards`, every
+  other record as its card's event; `fetchBoostThread` adds the cards to
+  `childrenOf.get(rootId)`, so `boosts.html`, `home-boosts.js`,
+  `ep-boosts.js` and `stats-boosts.js` did not change. The file must keep
+  the root record; a rootless file is a failed fetch.
+- **What each kind must pass.** A show record outside the thread must be
+  signed by the show key. A donor-only record needs a non-blank
+  `sender_npub` the note is signed by, plus the donor checks of the section
+  below; a failure there gets a LEDGER card for the payment instead (the
+  payment is ours; `ledgerCardOf` takes a donor record), and no card only
+  when the record lacks a payment hash, sats or settled time. Hiding the
+  donor note's id hides the fallback too. Every signature is checked BEFORE
+  duplicates are dropped, so only a card that renders (or one hidden on
+  purpose: hiding a boost hides its payment) covers a payment hash, and a
+  second record for a covered payment is a duplicate. The order is the
+  megathread's records, then the standalones, then donor notes that pass,
+  then ledger records, then the ledger cards of refused notes, so a weaker
+  card never takes a payment from a stronger one; a payment carried both as
+  a reply and as a standalone keeps one card, the reply. A donor note only
+  a refused show record carried stays free for the donor-only record that
+  owns it. The live file (2026-12-05) has no payment hash and no donor note
+  on two records, so all of this is a guard, not a rule in use.
+- **A ledger card is not a Nostr event.** `ledgerCardOf` builds a stand-in
+  (`ledgerOnly: true`, the sender's pubkey when the ledger names an npub,
+  else `''` and the typed name, "A Local Bitcoiner" when blank). It gets no
+  action bar, no Nostr link (the footer says "Not on Nostr"), and is never
+  put in the embed cache. Reed has not asked for a zap on it.
+- **There is no live fallback.** The pages used to rebuild the wall from the
+  relays' megathread when the file failed; that would now show a wall that
+  silently stops at the retirement date. `/api/boost-wall` instead keeps the
+  last good file in the Cache API (30 days, per data centre, `X-Boost-Wall:
+  stale` when served) and a page shows its error only when even that is
+  missing. The Primal thread_view fetch and the relay thread query are gone.
+  Two rules keep the copy useful (the Coordinator's review, 2026-12-05):
+  **the page's timeout (15 s, `BOOST_WALL_TIMEOUT_MS`) must stay longer
+  than the proxy's upstream timeouts** (5 s, plus 2.5 s for the preview
+  file on a preview host), since relay.mynostr.app is not behind
+  Cloudflare and a dead VPS hangs to the abort; and a body is the wall
+  only when it starts with `[`, ends with `]` and is at least 64 KB
+  (`looksLikeWall`), so a cut-off or empty file is served as a failure and
+  never saved over the copy. The copy is rewritten only when the
+  upstream's Last-Modified changes (rechecked every 15 minutes per
+  isolate, in case the Cache API evicted it). `scripts/test-boost-record.mjs`
+  fails if the page's timeout stops outlasting the proxy's two.
+- **A new wall format can be previewed.** Every host but the production
+  site (`localbitcoiners.com`, `www.`, and the project's own
+  `localbitcoiners.pages.dev`; so branch previews and local wrangler) serves
+  `relay.mynostr.app/boost_wall_preview.json` when the bots publish one
+  (`X-Boost-Wall: preview`), and falls back to the real file when it is
+  missing or older than 14 days. Production never reads it. The bots should
+  delete it after a cut-over. A preview goes through the same checks as the
+  real file (at least 64 KB, `[` … `]`) under a 2.5 s timeout of its own,
+  so a small dry-run file, or one too slow from a cold VPS, is skipped
+  silently and the preview host serves the real wall with no
+  `X-Boost-Wall: preview`: check that header before trusting a preview.
+- **Merge order.** The site's retirement of the pre-Nostr sections assumes
+  the file carries a record for every `kind: boost` ledger row. Merge this
+  only after the bots side is live and the file is rebuilt, or those boosts
+  disappear from the site until it is.
+
 ## The boost wall shows the booster's own note (lb-v86, 2026-10-17)
 
 The OnlyBoosts model, Reed's call: one card per boost, the booster's OWN
@@ -327,14 +411,16 @@ donor note on the wall record (`donor_event`, `donor_note_id`, `donor_match`,
 `message`; the bot's `boost_wall.py` is the schema) and the weekly topboosts
 note embeds it. Things that fail silently if missed:
 
-- **The show note is still the key.** Thread position, `EXCLUDED_NOTE_IDS`,
-  the card cache, `getBoostMeta`, the New Member payment-hash join and the
-  `childrenOf` map all key on the record's `event`. `renderNoteCard(ev)`
-  takes the thread event and swaps `displayEventFor(ev)` in for the author,
-  body, Nostr link and action bar; the card's time is `boostTimeOf` (the
-  payment's `settled_at`), the clock the Latest sort and the range windows
-  use, so a list sorted by Latest reads monotonic. Never put the donor event into the
-  thread; it is not a reply to the root and `buildThread` would drop it.
+- **The card id is the key** (the show note's id on a show record; see the
+  boost-wall-records section below for the other two kinds). Thread
+  position, `EXCLUDED_NOTE_IDS`, the card cache, `getBoostMeta`, the New
+  Member payment-hash join and the `childrenOf` map all key on it.
+  `renderNoteCard(ev)` takes the card's event and swaps `displayEventFor(ev)`
+  in for the author, body, Nostr link and action bar; the card's time is
+  `boostTimeOf` (the payment's `settled_at`), the clock the Latest sort and
+  the range windows use, so a list sorted by Latest reads monotonic. Never
+  put a show record's donor event into the thread; it is not a reply to the
+  root and `buildThread` would drop it.
 - **Nothing reads the shown note's text or time.** A Fountain donor note is
   the comment only: no sats, no app, no episode. Sats, settled time and
   episode come from the record through `assets/js/boost-record.js`
@@ -405,8 +491,10 @@ anything else stays an anchor. Things that fail silently if missed:
   listen link ALONE on its line (the bot's `🔗 https://fountain.fm/episode/…`,
   Fountain's donor-note footer, BoostMeBuddy / BoostMeBitch `?podcast=`,
   Podcast Index, pod.link, OnlyBoosts, this site's bare `localbitcoiners.com`
-  and `/ep###`), a share-card image (`/og/boost.png`) and the three app
-  banners anywhere. A link inside the booster's sentence stays, and so do
+  and `/ep###`), a share-card image (`/og/boost.png`) and the app banners
+  anywhere (`APP_BANNERS`: the show bot's, and OnlyBoosts' boost and
+  donation pair, the nostr.build pair and the dated 2026-12 pair; OB gives
+  a new banner a new filename, so add, never replace). A link inside the booster's sentence stays, and so do
   the 📅 / 📄 / 🛒 feature lines. Measured 2026-11-07: 597 of 616 wall
   records carried a URL, almost all of them these. The strip is display
   only; `finishBoostThread` scans the unstripped text for quoted notes.

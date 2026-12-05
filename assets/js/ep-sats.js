@@ -9,13 +9,12 @@
  *    sats to the episode and how much. Fountain stream rows are
  *    lifetime per-supporter aggregates — one row per person.
  *
- * 3. "Pre-Nostr Boosts Received": boosts that landed before the boost
- *    bot started publishing kind-1 notes (see PRE_NOSTR_CUTOFF) — so
- *    they exist in the ledger but never made it into the Nostr thread.
+ * The "Pre-Nostr Boosts Received" listing that sat here is gone
+ * (2026-12-05): those boosts are cards in "Boosts on this episode" now,
+ * drawn from the wall file's ledger-only records (boost-record.js).
  *
- * Listings (2) and (3) share the same mini-card shape; npubs are
- * resolved to display names + avatars via episode-enhance.js's shared
- * relay machinery.
+ * The streams listing resolves npubs to display names + avatars via
+ * episode-enhance.js's shared relay machinery.
  *
  * Zero dependencies. Failure is silent: each section stays hidden if
  * its data can't be loaded or the episode has nothing to show.
@@ -26,11 +25,6 @@
   var SATS_URL = '/api/sats';
   var MAX_DAYS = 100;
   var DAY_MS = 86400000;
-
-  // Timestamp of the boost bot's first kind-1 note. Boosts settled
-  // before this were never published to Nostr — they live only in the
-  // ledger, and surface in the "Pre-Nostr Boosts Received" section.
-  var PRE_NOSTR_CUTOFF_MS = Date.parse('2026-03-24T02:23:29Z');
 
   var epData = readEpData();
   if (!epData || !epData.episode || epData.episode.number == null) return;
@@ -59,10 +53,7 @@
       });
       if (!rows.length) return;
       if (chartCard && isFinite(pubMs)) renderChart(rows);
-      // Both listings resolve npubs the same way — collect across both
-      // and enhance once so we don't open duplicate relay connections.
-      var npubEls = [].concat(renderStreams(rows), renderPreNostr(rows));
-      enhanceSupporterNpubs(npubEls);
+      enhanceSupporterNpubs(renderStreams(rows));
     })
     .catch(function () {});
 
@@ -182,11 +173,10 @@
       parts.join('') + '</svg>';
   }
 
-  // ── Supporter listings (streams + pre-Nostr boosts) ───────────────
-  // Both render the same mini-card shape: avatar + name, sats, app
-  // badge, and (boosts only) a cleaned message line. Each render fn
-  // returns the npub elements it created so the caller can resolve
-  // profiles in a single batch.
+  // ── Supporter listing (streams) ──────────────────────────────────
+  // A mini-card per supporter: avatar + name, sats, app badge. Returns
+  // the npub elements it created so the caller can resolve profiles in
+  // a single batch.
 
   function renderStreams(rows) {
     var section = document.querySelector('[data-ep-streams]');
@@ -199,32 +189,12 @@
     for (var i = 0; i < streams.length; i++) total += streams[i].total_sats;
     var sub = 'Streamed by ' + streams.length + ' supporter' +
       (streams.length === 1 ? '' : 's') + ' · ' + fmtSats(total) + ' sats';
-    return fillSupporterSection(section, 'Streams on this episode', sub, streams, false);
-  }
-
-  function renderPreNostr(rows) {
-    var section = document.querySelector('[data-ep-prenostr]');
-    if (!section) return [];
-    var boosts = rows.filter(function (row) {
-      if (row.kind !== 'boost') return false;  // streams have their own section
-      var t = Date.parse(row.settled_at);
-      return isFinite(t) && t < PRE_NOSTR_CUTOFF_MS;
-    });
-    if (!boosts.length) return [];
-    boosts.sort(function (a, b) {
-      return (Date.parse(b.settled_at) || 0) - (Date.parse(a.settled_at) || 0);
-    });
-    var total = 0;
-    for (var i = 0; i < boosts.length; i++) total += boosts[i].total_sats;
-    var sub = boosts.length + ' boost' + (boosts.length === 1 ? '' : 's') +
-      ' · ' + fmtSats(total) + ' sats · received before this show published boosts to Nostr';
-    return fillSupporterSection(section, 'Pre-Nostr Boosts Received', sub, boosts, true);
+    return fillSupporterSection(section, 'Streams on this episode', sub, streams);
   }
 
   // Builds heading + sub + mini-card list into `section` and reveals it.
-  // `withMessage` controls whether each row renders a cleaned message
-  // line. Returns the created npub elements for batched enhancement.
-  function fillSupporterSection(section, headingText, subText, items, withMessage) {
+  // Returns the created npub elements for batched enhancement.
+  function fillSupporterSection(section, headingText, subText, items) {
     var heading = document.createElement('h2');
     heading.className = 'ep-supporter-heading';
     heading.textContent = headingText;
@@ -251,7 +221,7 @@
 
     var npubEls = [];
     for (var i = 0; i < items.length; i++) {
-      var built = buildSupporterRow(items[i], withMessage, preCached);
+      var built = buildSupporterRow(items[i], preCached);
       list.appendChild(built.li);
       if (built.npubEl) npubEls.push(built.npubEl);
     }
@@ -264,7 +234,7 @@
     return npubEls;
   }
 
-  function buildSupporterRow(row, withMessage, cached) {
+  function buildSupporterRow(row, cached) {
     var li = document.createElement('li');
     li.className = 'ep-supporter-row';
 
@@ -318,16 +288,6 @@
     head.appendChild(meta);
     li.appendChild(head);
 
-    if (withMessage) {
-      var msg = cleanMessage(row.message);
-      if (msg) {
-        var p = document.createElement('p');
-        p.className = 'ep-supporter-msg';
-        p.textContent = msg;
-        li.appendChild(p);
-      }
-    }
-
     return { li: li, npubEl: npubEl };
   }
 
@@ -364,30 +324,6 @@
   // ── Helpers ───────────────────────────────────────────────────────
   function shortNpub(npub) {
     return npub.length > 20 ? npub.slice(0, 12) + '…' + npub.slice(-6) : npub;
-  }
-
-  // Boost messages from Fountain often carry an auto-appended episode
-  // link and/or a bare nevent on their own lines, and "*no comment with
-  // boost*" is the ledger's sentinel for an empty message. Strip that
-  // noise so the listing shows just what the booster actually wrote.
-  function cleanMessage(raw) {
-    if (!raw) return '';
-    if (raw.trim() === '*no comment with boost*') return '';
-    // The ledger stores line breaks as literal "\n" two-char sequences,
-    // not real newlines — normalise before splitting on lines.
-    var lines = raw.replace(/\\r\\n|\\n|\\r/g, '\n').split('\n')
-      .map(function (l) { return l.trim(); })
-      .filter(function (l) {
-        if (!l) return false;
-        if (/^https:\/\/fountain\.fm\/\S*$/i.test(l)) return false;
-        if (/^nostr:[a-z0-9]+$/i.test(l)) return false;
-        return true;
-      });
-    return lines.join('\n')
-      .replace(/nostr:((?:npub1|nprofile1)[a-z0-9]+)/gi, function (whole, id) {
-        return '@' + id.slice(0, 12) + '…';
-      })
-      .replace(/nostr:(?:note1|nevent1|naddr1)[a-z0-9]+/gi, '[note]');
   }
 
   // Round up to a clean axis bound (1/2/5 * 10^n).
