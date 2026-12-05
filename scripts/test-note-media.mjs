@@ -107,6 +107,12 @@ ok('a Find it on line goes with its link; a banner goes mid-line; no URL is unto
   assert.equal(stripBoilerplate('no links\n\n\nhere'), 'no links\n\n\nhere')
   assert.equal(stripBoilerplate(null), '')
 })
+ok("OnlyBoosts' 2026-12 banners go like the old ones", () => {
+  for (const kind of ['boost', 'donation']) {
+    const note = `https://onlyboosts.social/assets/note-banner-${kind}-2026-12.png\n⚡Just boosted 21 sats 📱 via onlyboosts.social`
+    assert.equal(stripBoilerplate(note), '⚡Just boosted 21 sats 📱 via onlyboosts.social')
+  }
+})
 
 console.log('parseLinkPreview')
 const PAGE = `<!doctype html><html><head>

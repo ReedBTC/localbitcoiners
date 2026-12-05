@@ -464,8 +464,10 @@ anything else stays an anchor. Things that fail silently if missed:
   listen link ALONE on its line (the bot's `🔗 https://fountain.fm/episode/…`,
   Fountain's donor-note footer, BoostMeBuddy / BoostMeBitch `?podcast=`,
   Podcast Index, pod.link, OnlyBoosts, this site's bare `localbitcoiners.com`
-  and `/ep###`), a share-card image (`/og/boost.png`) and the three app
-  banners anywhere. A link inside the booster's sentence stays, and so do
+  and `/ep###`), a share-card image (`/og/boost.png`) and the app banners
+  anywhere (`APP_BANNERS`: the show bot's, and OnlyBoosts' boost and
+  donation pair, the nostr.build pair and the dated 2026-12 pair; OB gives
+  a new banner a new filename, so add, never replace). A link inside the booster's sentence stays, and so do
   the 📅 / 📄 / 🛒 feature lines. Measured 2026-11-07: 597 of 616 wall
   records carried a URL, almost all of them these. The strip is display
   only; `finishBoostThread` scans the unstripped text for quoted notes.
