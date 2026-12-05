@@ -21,11 +21,12 @@
  *      body is the ledger's message, cleaned.
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   parseWallRecord, displayEventOf, isDonorCard, boostSatsOf, boostTimeOf,
   episodeNumMatches, metaStripParts, stripFountainTrailer, neventKind,
   displayContentOf, donorEventProblem, normalizeComment, fountainCommentMatches,
-  wallRecordKind, cardIdOf, ledgerCardOf, ledgerMessageText, isLedgerCard, LEDGER_CARD_PREFIX,
+  wallRecordKind, cardIdOf, ledgerCardOf, ledgerMessageText, LEDGER_CARD_PREFIX,
 } from '../assets/js/boost-record.js'
 
 let passed = 0
@@ -261,8 +262,8 @@ ok('neither note and ledger_only: a ledger card keyed "ph:" + payment hash', () 
   assert.equal(wallRecordKind(ledgerRecord()), 'ledger')
   assert.equal(cardIdOf(ledgerRecord()), LEDGER_CARD_PREFIX + PH)
   assert.equal(cardIdOf(ledgerRecord({ payment_hash: PH.toUpperCase() })), LEDGER_CARD_PREFIX + PH)
-  assert.equal(isLedgerCard(parseWallRecord(ledgerRecord())), true)
-  assert.equal(isLedgerCard(parseWallRecord(record())), false)
+  assert.equal(parseWallRecord(ledgerRecord()).ledgerOnly, true)
+  assert.equal(parseWallRecord(record()).ledgerOnly, false)
 })
 ok('a record is never a ledger card by absence alone, nor without a hash, a time or sats', () => {
   assert.equal(wallRecordKind(ledgerRecord({ ledger_only: false })), null)
@@ -310,6 +311,22 @@ ok('the ledger message: line breaks restored, the no-comment sentinel empty, the
   assert.equal(ledgerMessageText('Bullish\\n\\nhttps://fountain.fm/episode/VR6Q\\n\\nnostr:' + ZAP_NEVENT), 'Bullish')
   assert.equal(ledgerMessageText('see nostr:' + NOTE_NEVENT), 'see nostr:' + NOTE_NEVENT)
   assert.equal(ledgerMessageText(null), '')
+})
+
+console.log('the page outwaits the proxy')
+ok('BOOST_WALL_TIMEOUT_MS > FETCH_TIMEOUT_MS + PREVIEW_TIMEOUT_MS', () => {
+  // The proxy's last good copy is for a VPS that hangs; a page that gives up
+  // before the proxy does shows its error while the copy is on its way.
+  const read = (path, name) => {
+    const src = readFileSync(new URL('../' + path, import.meta.url), 'utf8')
+    const m = src.match(new RegExp('const ' + name + ' = ([\\d_]+);?\\n'))
+    assert.ok(m, name + ' not found in ' + path)
+    return Number(m[1].replace(/_/g, ''))
+  }
+  const page = read('assets/js/boosts-thread.js', 'BOOST_WALL_TIMEOUT_MS')
+  const upstream = read('functions/api/boost-wall.js', 'FETCH_TIMEOUT_MS')
+  const preview = read('functions/api/boost-wall.js', 'PREVIEW_TIMEOUT_MS')
+  assert.ok(page >= upstream + preview + 2000, `page ${page} ms vs proxy ${upstream} + ${preview} ms`)
 })
 
 console.log(`\n${passed} passed${process.exitCode ? ', with failures' : ''}`)

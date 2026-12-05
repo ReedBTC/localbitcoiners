@@ -108,10 +108,6 @@ export function cardIdOf(rec) {
   }
 }
 
-export function isLedgerCard(meta) {
-  return Boolean(meta?.ledgerOnly)
-}
-
 // The ledger's message as a card body: the literal backslash-n pairs the
 // ledger keeps become line breaks, the no-comment sentinel is nothing, and
 // Fountain's zap-receipt trailer comes off as it does on a donor note.

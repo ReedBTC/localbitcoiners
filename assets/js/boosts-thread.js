@@ -891,11 +891,12 @@ async function verifyEventsChunked(events, chunkSize = 40) {
 //           nothing when it lacks the ledger's fields.
 //   ledger  `ledger_only` with a payment hash, settled time and sats. There
 //           is nothing to verify; the ledger is our own.
-// A record for a payment another card already covers, or for a donor note a
-// show record already carries, is a duplicate and dropped. Only a note that
-// passed its signature check covers anything, so every signature is checked
-// first; and the megathread's records are taken first, so a payment carried
-// both as a reply and as a standalone keeps its megathread card.
+// A record for a payment another card already covers is a duplicate and
+// dropped; a donor record whose note another card already shows gets the
+// ledger card. Only a card that renders, or one hidden on purpose, covers a
+// payment, so every signature is checked first. The megathread's records
+// are taken first, so a payment carried both as a reply and as a standalone
+// keeps its megathread card (and a hidden reply hides that payment).
 async function fetchThreadFromBoostWall(rootId) {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), BOOST_WALL_TIMEOUT_MS)
@@ -935,18 +936,19 @@ async function fetchThreadFromBoostWall(rootId) {
 
     const meta = new Map()
     const paidFor = new Set()    // payment hashes a card already covers
-    const donorShown = new Set() // donor note ids a show record carries
+    const donorShown = new Set() // donor note ids a show record shows
     const take = (id, m) => {
       meta.set(id, m)
       if (m.paymentHash) paidFor.add(m.paymentHash.toLowerCase())
     }
     // A show record's donor note that fails is dropped, never the record:
-    // the show note still renders, exactly as before lb-v86.
+    // the show note still renders, exactly as before lb-v86. A note it
+    // refuses stays free for the donor-only record that owns it.
     const takeShow = (ev, m) => {
       if (m.donorEvent) {
-        donorShown.add(m.donorEvent.id)
         const senderHex = m.senderNpub ? npubToHex(m.senderNpub) : null
-        if (!donorPasses(m, senderHex)) m.donorEvent = null
+        if (donorPasses(m, senderHex)) donorShown.add(m.donorEvent.id)
+        else m.donorEvent = null
       }
       take(ev.id, m)
     }
@@ -968,23 +970,35 @@ async function fetchThreadFromBoostWall(rootId) {
       takeShow(ev, m)
     }
 
+    // Donor and ledger records in three rounds, so a weaker card never takes
+    // a payment from a stronger one: a booster's note that passes, then a
+    // ledger record, then the ledger card of a note the page refused (or
+    // one another card already shows). A hidden card still covers its
+    // payment, so hiding a boost cannot be undone by a second record for it.
     const donorCards = []
     const ledgerCards = []
+    const fallback = []
     for (const [kind, rec, m] of rest) {
+      if (covered(m)) continue
       const id = cardIdOf(rec)
-      if (meta.has(id) || donorShown.has(id) || covered(m)) continue
-      // A hidden donor note hides its boost, ledger fallback included.
-      if (EXCLUDED_NOTE_IDS.has(id)) continue
       const senderHex = m.senderNpub ? npubToHex(m.senderNpub) : null
-      if (kind === 'donor' && senderHex && donorPasses(m, senderHex)) {
+      const free = !meta.has(id) && !donorShown.has(id)
+      if (kind === 'donor' && free && senderHex && donorPasses(m, senderHex)) {
         donorCards.push(m.donorEvent)
         take(id, m)
-        continue
+      } else {
+        fallback.push([kind, rec, m, id, senderHex])
       }
-      const card = ledgerCardOf(rec, senderHex)
-      if (!card || meta.has(card.id)) continue
-      ledgerCards.push(card)
-      take(card.id, { ...m, donorEvent: null, ledgerOnly: true })
+    }
+    for (const round of ['ledger', 'donor']) {
+      for (const [kind, rec, m, id, senderHex] of fallback) {
+        if (kind !== round || covered(m)) continue
+        const card = ledgerCardOf(rec, senderHex)
+        if (!card) continue
+        take(card.id, { ...m, donorEvent: null, ledgerOnly: true })
+        // A hidden donor note hides its boost, ledger fallback included.
+        if (!EXCLUDED_NOTE_IDS.has(id)) ledgerCards.push(card)
+      }
     }
 
     // The megathread's events meet EXCLUDED_NOTE_IDS in buildThread; these

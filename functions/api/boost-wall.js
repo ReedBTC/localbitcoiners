@@ -49,10 +49,13 @@ const ALLOWED_ORIGINS = new Set([
 // saved over that copy. A shape check, not a parse: parsing ~2 MB in the
 // Function to re-serialize it would be wasted CPU.
 const WALL_MIN_BYTES = 64 * 1024;
+const isSpace = (c) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09;
 function looksLikeWall(text) {
   if (typeof text !== "string" || text.length < WALL_MIN_BYTES) return false;
-  const t = text.trim();
-  return t.startsWith("[") && t.endsWith("]");
+  let i = 0, j = text.length - 1;
+  while (i < j && isSpace(text.charCodeAt(i))) i++;
+  while (j > i && isSpace(text.charCodeAt(j))) j--;
+  return text[i] === "[" && text[j] === "]";
 }
 
 function pickCorsOrigin(originHeader) {
@@ -77,11 +80,16 @@ const LAST_GOOD_TTL_S = 30 * 24 * 3600;
 // The copy is ~2 MB, so it is written only when the file changed: the
 // upstream's Last-Modified rides on the copy as X-Upstream-Last-Modified, and
 // an isolate remembers what it last saw so most requests skip even the cache
-// lookup. With no Last-Modified, an isolate saves at most every 10 minutes.
+// lookup. The memo is trusted for RECHECK_MS only, after which the isolate
+// looks again (the Cache API may have evicted the copy while the file stood
+// still), and one save at a time runs per isolate, so a burst of requests
+// after a rebuild does one lookup and one write. With no Last-Modified, an
+// isolate saves at most every 10 minutes.
 const LAST_MODIFIED_HEADER = "X-Upstream-Last-Modified";
+const RECHECK_MS = 15 * 60 * 1000;
 const SAVE_WITHOUT_STAMP_MS = 10 * 60 * 1000;
-let lastSavedStamp = null;
-let lastUnstampedSaveAt = 0;
+let lastSaved = { stamp: null, at: 0 };
+let saving = null;
 
 // A preview of a new wall format. When the bots change the file, they can put
 // a dry-run copy beside it as boost_wall_preview.json, and every host that is
@@ -127,15 +135,16 @@ async function readLastGood() {
 // `text` has passed looksLikeWall (fetchUpstream returns nothing else).
 function saveLastGood(context, text, lastModified) {
   const stamp = Number.isFinite(lastModified) ? String(lastModified) : null;
-  if (stamp && stamp === lastSavedStamp) return;
-  if (!stamp && Date.now() - lastUnstampedSaveAt < SAVE_WITHOUT_STAMP_MS) return;
-  const save = (async () => {
+  const age = Date.now() - lastSaved.at;
+  if (saving) return;
+  if (stamp ? stamp === lastSaved.stamp && age < RECHECK_MS : age < SAVE_WITHOUT_STAMP_MS) return;
+  saving = (async () => {
     if (stamp) {
       const hit = await caches.default.match(LAST_GOOD_KEY);
       const same = hit && hit.headers.get(LAST_MODIFIED_HEADER) === stamp;
       try { await hit?.body?.cancel(); } catch {}
       if (same) {
-        lastSavedStamp = stamp;
+        lastSaved = { stamp, at: Date.now() };
         return;
       }
     }
@@ -149,10 +158,9 @@ function saveLastGood(context, text, lastModified) {
         },
       }),
     );
-    if (stamp) lastSavedStamp = stamp;
-    else lastUnstampedSaveAt = Date.now();
-  })().catch(() => {});
-  if (typeof context.waitUntil === "function") context.waitUntil(save);
+    lastSaved = { stamp, at: Date.now() };
+  })().catch(() => {}).finally(() => { saving = null; });
+  if (typeof context.waitUntil === "function") context.waitUntil(saving);
 }
 
 // The upstream read: { json, lastModified } on a good file, { error }

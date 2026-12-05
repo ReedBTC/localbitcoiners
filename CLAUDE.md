@@ -353,11 +353,16 @@ that fail silently if missed:
   payment is ours; `ledgerCardOf` takes a donor record), and no card only
   when the record lacks a payment hash, sats or settled time. Hiding the
   donor note's id hides the fallback too. Every signature is checked BEFORE
-  duplicates are dropped, so only a note that renders covers its payment:
-  a record for a payment hash a rendered card already covers, or for a
-  donor note a show record carries, is a duplicate. The megathread's
-  records go first, so a payment carried both as a reply and as a
-  standalone keeps one card, the reply.
+  duplicates are dropped, so only a card that renders (or one hidden on
+  purpose: hiding a boost hides its payment) covers a payment hash, and a
+  second record for a covered payment is a duplicate. The order is the
+  megathread's records, then the standalones, then donor notes that pass,
+  then ledger records, then the ledger cards of refused notes, so a weaker
+  card never takes a payment from a stronger one; a payment carried both as
+  a reply and as a standalone keeps one card, the reply. A donor note only
+  a refused show record carried stays free for the donor-only record that
+  owns it. The live file (2026-12-05) has no payment hash and no donor note
+  on two records, so all of this is a guard, not a rule in use.
 - **A ledger card is not a Nostr event.** `ledgerCardOf` builds a stand-in
   (`ledgerOnly: true`, the sender's pubkey when the ledger names an npub,
   else `''` and the typed name, "A Local Bitcoiner" when blank). It gets no
@@ -377,14 +382,20 @@ that fail silently if missed:
   only when it starts with `[`, ends with `]` and is at least 64 KB
   (`looksLikeWall`), so a cut-off or empty file is served as a failure and
   never saved over the copy. The copy is rewritten only when the
-  upstream's Last-Modified changes.
+  upstream's Last-Modified changes (rechecked every 15 minutes per
+  isolate, in case the Cache API evicted it). `scripts/test-boost-record.mjs`
+  fails if the page's timeout stops outlasting the proxy's two.
 - **A new wall format can be previewed.** Every host but the production
   site (`localbitcoiners.com`, `www.`, and the project's own
   `localbitcoiners.pages.dev`; so branch previews and local wrangler) serves
   `relay.mynostr.app/boost_wall_preview.json` when the bots publish one
   (`X-Boost-Wall: preview`), and falls back to the real file when it is
   missing or older than 14 days. Production never reads it. The bots should
-  delete it after a cut-over.
+  delete it after a cut-over. A preview goes through the same checks as the
+  real file (at least 64 KB, `[` … `]`) under a 2.5 s timeout of its own,
+  so a small dry-run file, or one too slow from a cold VPS, is skipped
+  silently and the preview host serves the real wall with no
+  `X-Boost-Wall: preview`: check that header before trusting a preview.
 - **Merge order.** The site's retirement of the pre-Nostr sections assumes
   the file carries a record for every `kind: boost` ledger row. Merge this
   only after the bots side is live and the file is rebuilt, or those boosts
