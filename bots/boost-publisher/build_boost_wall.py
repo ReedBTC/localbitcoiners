@@ -215,12 +215,24 @@ BACKFILL_METHOD = "nostr backfill ("
 # them must have a record here or it is on no page at all.
 THREAD_FIRST_REPLY = "2026-03-24T02:23:29Z"
 
-# Replies Reed published by hand for a payment, which no rule can pair: the
-# text was edited ("[originally boosted July 9th, 2026]") and it went out eight
-# days after the payment. reply id → payment hash, verified by eye.
+# Replies no rule can pair, reply id → payment hash, verified by eye. The
+# first is one Reed published by hand for a payment: the text was edited
+# ("[originally boosted July 9th, 2026]") and it went out eight days after the
+# payment.
 MANUAL_REPLY_PAYMENTS = {
     "6d62806da708ceb14dd11830f062e8ef022451c7a9cbef8ce071fe0cd00295a1":
         "be2b6f93a214a39cd2c3b479a1449a2b39d1afddf6d4844c206e9e34d8887dff",
+    # Two 100-sat Ep. 007 boosts of 2026-04-21, eleven minutes apart, whose
+    # comments share their first 69 characters (the same nostr:npub mention),
+    # past the 60 that reply_message_agrees compares. Nearest in time then
+    # paired the 17:34 reply with the 17:37 payment, four minutes after it,
+    # and each card carried the other's note. Read against the comments from
+    # the payments themselves ("when you boost, you can paste in" is the
+    # 17:26 boost's), 2026-12-05.
+    "d9c41fc832e242e0eac91830dacc860c714cec35beaacd91ca11ed4816b96acc":
+        "e5112ac30cf8116ea921d1294ed8b0b7a65cf8b0b3d94204a41bc366ec37e01e",
+    "0322632696f8ace466c0687e8b21db5ecae20002f0d38bf5019cc3a346d9b90a":
+        "434925d71b22fec3f74737e0427d74c645b083c743edcb329db219b0b1b89aed",
 }
 
 _REPLY_SATS_RE = re.compile(r"💰\s*([\d,]+)\s*sats")
@@ -300,8 +312,11 @@ def join_bare_replies(replies, rows):
     goes before both. One more strict case: the row whose message IS the
     reply. Three rows of 2026-04-21 took Fountain's copy of the show's own
     reply for the booster's comment (and the show for the booster), so the
-    ledger text begins with the reply's and nothing else about them agrees. A reply that pairs with nothing stays as it is: several
-    are second copies of a boost that already has its card."""
+    ledger text begins with the reply's and nothing else about them agrees
+    (the rows were corrected by hand on 2026-12-05; the case stays for a
+    ledger restored from before that). A reply that pairs with nothing stays
+    as it is: several are second copies of a boost that already has its
+    card."""
     pairs, used = {}, set()
     parsed = {}
     for ev in replies:

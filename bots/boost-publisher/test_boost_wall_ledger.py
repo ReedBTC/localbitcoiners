@@ -236,6 +236,17 @@ pairs, _ = bbw.join_bare_replies([show_ev(hand_id, "⚡ New boost on Local Bitco
                                  {hand_ph: row(hand_ph, 3400, ALICE_NPUB, "x", T0)})
 check("the hand map pairs what no rule can", pairs == {hand_id: (hand_ph, "by hand")})
 
+# Two boosts whose comments share more than the 60 characters compared: the
+# nearest reply in time is the other boost's, and the hand map says so.
+HEAD = "nostr:npub1y3s99smcstupmj0txq3j26s7ue5qynuyjng5xle6jw5jy8jt85tq6kajjt "
+(r1, p1), (r2, p2) = list(bbw.MANUAL_REPLY_PAYMENTS.items())[1:3]
+twins = [show_ev(r1, f'⚡ New boost on Local Bitcoiners!\n💰 100 sats 📱 via Fountain\n💬 "{HEAD}when you boost, you can paste in"', T0 + 441),
+         show_ev(r2, f'⚡ New boost on Local Bitcoiners!\n💰 100 sats 📱 via Fountain\n💬 "{HEAD}nostr:nevent1qqsg20zfr92za2gcvgd"', T0 + 1047)]
+twin_rows = {p1: row(p1, 100, ALICE_NPUB, HEAD + "when you boost, you can paste in a Nostr note ID", T0),
+             p2: row(p2, 100, ALICE_NPUB, HEAD + "nostr:nevent1qqsg20zfr92za2gcvgd3unecuev", T0 + 671)}
+pairs, _ = bbw.join_bare_replies(twins, twin_rows)
+check("two comments with one 69-character head keep their own replies", pairs == {r1: (p1, "by hand"), r2: (p2, "by hand")})
+
 # ── the ledger pass ───────────────────────────────────────────────────────────
 print("a record for every boost row")
 wall = {}
