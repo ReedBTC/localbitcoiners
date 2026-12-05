@@ -529,7 +529,12 @@ def attach_donor_notes(wall, published_events, rows_by_ph, index_records, *,
     stats = {"_wall": wall, "candidates": 0, "attached": Counter(), "by_source": Counter(),
              "id_only": 0, "unmatched": Counter(), "rejected": Counter(),
              "review": [], "already": 0, "message_filled": 0}
-    consumed = {r.get("donor_note_id") for r in wall.values() if r.get("donor_note_id")}
+    held = {}      # note id -> the record that carries the note itself
+    for key, r in wall.items():
+        nid = (r.get("donor_event") or {}).get("id") or r.get("donor_note_id")
+        if nid:
+            held.setdefault(nid, key)
+    consumed = set(held)
     consumed |= {r.get("donor_note_id") for r in published_events.values() if r.get("donor_note_id")}
     donor_recs = donor_records(index_records) if index_records is not None else None
     pending = {}   # note id -> (event id, info, how)
@@ -590,6 +595,14 @@ def attach_donor_notes(wall, published_events, rows_by_ph, index_records, *,
 
         pe = published_events.get(ph) or {}
         known = rec.get("donor_note_id") or pe.get("donor_note_id")
+        # A note another record already carries is not this payment's, whatever
+        # published_events remembers: the old publisher gave a second boost
+        # its neighbour's note (three pairs, 2026-11), and reading the id back
+        # from there put one note on two cards. The search below goes on
+        # without it (it is in `consumed`), so the payment can find its own.
+        if known and held.get(known, eid) != eid:
+            stats["rejected"]["known note is on another record"] += 1
+            known = None
         if known:
             pending[known] = (eid, info, rec.get("donor_match") or pe.get("donor_match") or "unknown")
             continue
