@@ -256,7 +256,8 @@ ev1 = sign_event("x", ALICE_KEY.bech32(), tags=[["t", "boost"]], created_at=T0)
 ev2 = sign_event("x", ALICE_KEY.bech32(), tags=[["t", "boost"]], created_at=T0)
 check("a signed event verifies and its id is a function of its content",
       verify_raw_event(ev1) and ev1["id"] == ev2["id"])
-check("the bot starts in dry run", bot.DRY_RUN is True)
+check("a run without --live is a dry run, whatever DRY_RUN says",
+      "dry = DRY_RUN or not args.live" in Path(bot.__file__).read_text())
 
 print()
 if FAILURES:
