@@ -737,6 +737,10 @@ def _cache_with_ep39():
              "guests": [], "episode_number": "039"}
     cache["guid_to_fountain"] = {EP39_GUID: entry}
     cache["num_to_rss_item"] = {"039": entry}
+    # Not the machine's lb_episode_ids.json: on the bot box it knows this
+    # episode's Fountain id, which places the boost without any descriptor
+    # and turns the "unverified" cases below into verified ones.
+    cache["episode_id_map"] = {}
     return cache
 
 
