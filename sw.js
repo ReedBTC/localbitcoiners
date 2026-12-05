@@ -280,7 +280,10 @@
 // episode cards, the /ep### page and its link previews, and the Top
 // Episodes tiles, which drop the place caption over it. The inline scripts,
 // home-rails.js and episode.css are cached.
-const VERSION = 'lb-v106';
+// lb-v108 (2026-12-03): seven Chad and Reeds payments misfiled as LB boosts
+// are hidden (EXCLUDED_NOTE_IDS). boosts-thread.js is cached. (lb-v107 is
+// the voice-boosts branch, not yet merged.)
+const VERSION = 'lb-v108';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;
