@@ -76,6 +76,7 @@ import onlyboosts_coverage as cov
 from boost_formatter import (FEED_UNVERIFIED_HOLD_SEC, LB_WEBSITE_RE,
                              UNROUTED_FILE, WEBSITE_30078_RETRY_SEC,
                              load_refused_hashes)
+import boost_wall
 from boost_wall import EXCLUDED_EVENT_IDS, WALL_PATH
 from collector_common import query_relay
 from feeds import LB, is_ingest_tx
@@ -164,11 +165,10 @@ def load_wall_records(url=WALL_URL, path=None):
 
 
 def hidden_hashes(published, excluded=EXCLUDED_EVENT_IDS):
-    """Payments whose notes were hidden on purpose (boost_wall's exclusion
-    list): no card is the intended state, not a finding."""
-    return {ph for ph, rec in (published or {}).items()
-            if isinstance(rec, dict)
-            and ({rec.get("event_id"), rec.get("reply_id")} & set(excluded))}
+    """Payments hidden on purpose (boost_wall's exclusion list, by note id or
+    by `ph:<payment hash>`): no card is the intended state, not a finding.
+    The wall's own rule, so the audit and the ledger pass cannot disagree."""
+    return boost_wall.hidden_payment_hashes(published, excluded)
 
 
 def is_boost_shaped(tx):
@@ -219,7 +219,13 @@ def local_findings(ledger, served, local, refused, hidden, now, cutoff, card_age
     boost row (node_boosts(None)); the windowed checks cut at `cutoff`,
     MISFILED reads the whole ledger because a refusal never expires."""
     judged = served if served is not None else local
-    card_hashes = {r.get("payment_hash") for r in judged if r.get("payment_hash")}
+    # A record is a card only when the site can draw it. Since the wall holds
+    # one record per boost (show note, booster's note alone, or ledger alone),
+    # a record the contract's floor rejects is a boost the hosts cannot see.
+    undrawable = {r["payment_hash"]: boost_wall.renderable_problem(r)
+                  for r in judged if r.get("payment_hash") and boost_wall.renderable_problem(r)}
+    card_hashes = {r.get("payment_hash") for r in judged
+                   if r.get("payment_hash") and r["payment_hash"] not in undrawable}
     local_hashes = {r.get("payment_hash") for r in local if r.get("payment_hash")}
     ledger_hashes = {b["payment_hash"] for b in ledger}
 
@@ -236,7 +242,9 @@ def local_findings(ledger, served, local, refused, hidden, now, cutoff, card_age
             unplaced.append(b)
         if (ph not in card_hashes and ph not in hidden
                 and now - b["settled_ts"] > card_age_sec):
-            if backfill:
+            if ph in undrawable:
+                why = f"its wall record cannot be drawn: {undrawable[ph]}"
+            elif backfill:
                 why = "backfilled row, no show note was ever published"
             elif served is not None and ph in local_hashes:
                 why = "card is in the local wall file, the site does not serve it"
