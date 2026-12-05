@@ -286,6 +286,18 @@ check("…and not without a mention in the note",
 check("plain containment still holds", dn.message_in_note("#40hpw", BMB_NOTE))
 check("no payment message is no constraint", dn.message_in_note("", "anything"))
 
+print("the claim decision reads a mention the same way")
+check("message_agreement: @Name against the nostr: mention agrees",
+      cov.message_agreement(LEDGER, NOTE) is True)
+check("…a different comment is still a positive disagreement",
+      cov.message_agreement(LEDGER.replace("learn more", "hear more"), NOTE) is False)
+check("…and too little text is still no signal", cov.message_agreement("@Rock hi", NOTE) is None)
+mrec = {"id": "m" * 64, "ts": T0, "sats": 100, "msg": NOTE,
+        "booster": {"pk": "a" * 64, "npub": None}}
+m, how = cov.find_match([mrec], {"sender_npub": None, "total_sats": 100, "message": LEDGER}, T0)
+check("find_match pairs the donor's own note, so the show does not claim the boost twice",
+      m is mrec and how in ("message", "sats+message", "message+sats"))
+
 print("rule 6: the live path")
 d = dn.donor_from_index_record(krec("k"), kinfo(), "sats", records=None)
 check("without the index a sats match still does not attribute", d is None)

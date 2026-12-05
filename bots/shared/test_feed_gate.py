@@ -487,12 +487,232 @@ def test_keysend_episode_id_map():
         bf.requests.get, bf.scrape_fountain_episode = real_get, real_scrape
 
 
+# ── 13. a keysend with no Fountain id is published, not skipped ─────────────
+def test_no_id_keysend_publishes():
+    """Until 2026-12-03 the publisher skipped every keysend boost with no
+    episode_id as a "live" boost, and the next published boost moved last_seen
+    past it: Reed's own Ep. 015 boost and the 333-sat Ep. 039 one were lost
+    that way on 2026-12-02. On the Podhome feed "no id" is every new episode
+    until its first Fountain boost, so the note must stand on the boostagram."""
+    print("keysend boost with no episode id: publishes")
+    real_get, real_scrape = bf.requests.get, bf.scrape_fountain_episode
+    bf.requests.get = _no_network
+    bf.scrape_fountain_episode = lambda url: (None, [])
+    try:
+        ks = dict(LB_KEYSEND, appId=4, boostagram=dict(
+            LB_KEYSEND["boostagram"],
+            episode="A Brand New Episode w/Somebody: Somewhere | Ep. 040"))
+        cache = _offline_cache()
+        cache["episode_id_map"] = {}
+        res = bf.build_note_from_tx(ks, cache=cache)
+        check("the classifier hands the publisher a note",
+              bool(res) and res["info"]["episode_id"] is None)
+        note = (res or {}).get("note_text", "")
+        check("…with the episode's title", "Ep. 040" in note)
+        check("…the episode page link", "\n🔗 https://localbitcoiners.com/ep040\n" in note)
+        check("…and the sats", "💰 10000 sats" in note)
+    finally:
+        bf.requests.get, bf.scrape_fountain_episode = real_get, real_scrape
+
+    src = (Path(__file__).resolve().parent.parent
+           / "boost-publisher" / "local_bitcoiners_boosts.py").read_text()
+    m = re.search(r'if info\["source"\] == "keysend" and not info\.get\("episode_id"\):\n'
+                  r'((?:[ ]{12}.*\n|\n)+)', src)
+    check("the publisher still names the case", m is not None)
+    body = m.group(1) if m else "continue"
+    check("…and neither skips nor defers it",
+          not re.search(r"^\s+(continue|break)\b", body, re.M))
+    check("no '[skip] live keysend' line is left anywhere", "live keysend" not in src)
+
+
+# ── 14. a payment the classifier could not finish is asked about again ──────
+def test_retry_later():
+    """A website leg whose kind 30078 no relay returns classifies as None, the
+    same answer as an ordinary payment, and both bots used to walk past it for
+    good. The classifier now marks it and the cursor stays behind it."""
+    print("retry later: website leg with no 30078")
+    from datetime import datetime, timezone
+    real = bf.fetch_kind_30078
+    bf.fetch_kind_30078 = lambda payment_hash, cache=None: None
+    try:
+        tx = {"type": "incoming", "state": "settled", "amount": 330_000, "appId": 4,
+              "paymentHash": "cd" * 32, "settledAt": "2026-12-01T12:00:00Z",
+              "description": "LocalBitcoinersEp039"}
+        cache = _offline_cache()
+        check("no 30078 → still None", bf.classify_lb_tx(tx, cache) is None)
+        check("…but marked for a retry", "cd" * 32 in cache["retry_later"])
+        now = datetime(2026, 12, 1, 13, 0, tzinfo=timezone.utc)
+        check("held an hour in",
+              bf.should_retry_later(cache, "cd" * 32, tx["settledAt"],
+                                    bf.WEBSITE_30078_RETRY_SEC, now=now))
+        late = datetime(2026, 12, 1, 19, 0, tzinfo=timezone.utc)
+        check("let go past the window",
+              not bf.should_retry_later(cache, "cd" * 32, tx["settledAt"],
+                                        bf.WEBSITE_30078_RETRY_SEC, now=late))
+        check("an ordinary non-boost payment is never held",
+              not bf.should_retry_later(cache, "ef" * 32, tx["settledAt"],
+                                        bf.WEBSITE_30078_RETRY_SEC, now=now))
+        check("an unreadable stamp is never held",
+              not bf.should_retry_later(cache, "cd" * 32, "",
+                                        bf.WEBSITE_30078_RETRY_SEC, now=now))
+    finally:
+        bf.fetch_kind_30078 = real
+
+    print("cursor_behind_held")
+    c = bf.cursor_behind_held
+    A, B, C, D = ("2026-12-01T10:00:00Z", "2026-12-01T11:00:00Z",
+                  "2026-12-01T12:00:00Z", "2026-12-01T13:00:00Z")
+    check("nothing held → the newest stamp, untouched", c(D, [B, D], [], A) == D)
+    check("nothing held and nothing new → the prior cursor", c(A, [], [], A) == A)
+    check("held in the middle → the newest processed stamp before it",
+          c(D, [B, D], [C], A) == B)
+    check("held first → the cursor does not move", c(D, [C, D], [B], A) == A)
+    check("held last → everything before it is kept", c(C, [B, C], [D], A) == C)
+    check("two held → behind the earlier", c(D, [B, D], [C, B + "x"], A) == B)
+    check("no prior cursor and held first → None", c(D, [D], [B], None) is None)
+    check("order of the processed stamps does not matter (sats-log walks newest first)",
+          c(D, [D, B], [C], A) == B)
+
+
+def test_refusal_is_final():
+    """The page verdict is not stable: the same Chad and Reeds episode reads
+    'other' when Fountain serves its page and 'unknown' on a timeout or a page
+    with no show link, and 'unknown' is accepted. A refused payment that is
+    asked about again on every run is therefore booked sooner or later, so
+    both bots treat a refusal as final (load_refused_hashes)."""
+    print("a refusal is final")
+    url = "https://fountain.fm/episode/G8YZMq5ImH5H98L3BMuy"
+    real_get = bf.requests.get
+    try:
+        bf.requests.get = lambda u, **kw: _Resp(
+            '<a href="https://fountain.fm/show/IFLdE3GAAG8B4knvF48F">show</a>')
+        check("page served → other", bf._fountain_episode_feed(url, _offline_cache()) == "other")
+        bf.requests.get = _no_network
+        check("same episode, request fails → unknown",
+              bf._fountain_episode_feed(url, _offline_cache()) == "unknown")
+        bf.requests.get = lambda u, **kw: _Resp("<html>Just a moment...</html>")
+        check("same episode, a page with no show link → unknown",
+              bf._fountain_episode_feed(url, _offline_cache()) == "unknown")
+
+        bf.requests.get = lambda u, **kw: _Resp(
+            '<a href="https://fountain.fm/show/IFLdE3GAAG8B4knvF48F">show</a>')
+        cache = _offline_cache()
+        tx = {"type": "incoming", "state": "settled", "appId": 4, "amount": 33000,
+              "description": f"rss::payment::boost {url} hi",
+              "paymentHash": "67" * 32, "settledAt": "2026-11-02T02:47:09Z"}
+        check("refused", bf.classify_lb_tx(tx, cache) is None)
+        check("…and the run knows it refused it", bf.refused_this_run(cache, "67" * 32))
+        check("a payment it only walked past is not a refusal",
+              not bf.refused_this_run(cache, "89" * 32) and not bf.refused_this_run(cache, ""))
+        check("no cache → no refusal", not bf.refused_this_run(None, "67" * 32))
+    finally:
+        bf.requests.get = real_get
+
+    src = (Path(__file__).resolve().parent.parent
+           / "boost-publisher" / "local_bitcoiners_boosts.py").read_text()
+    loop = src[src.index("    for tx in candidates:"):]
+    check("the publisher skips a hash the unrouted log holds before classifying it",
+          "refused = load_refused_hashes()" in src
+          and 0 < loop.index("in refused:") < loop.index("build_note_from_tx(tx"))
+    check("…and moves last_seen past a payment refused on this run",
+          re.search(r"elif refused_this_run\(cache, tx_hash\):\n(?:\s*#.*\n)*"
+                    r"\s+newest_ts = tx\.get\(\"settledAt\", newest_ts\)\n"
+                    r"\s+seen_ts\.append\(newest_ts\)", loop) is not None)
+
+
+def test_page_boost_unverified():
+    """Castamatic and Tardbox accept a boost whose page names no feed (their
+    gates drop only a positive OTHER). With no LB episode behind it either,
+    that acceptance rests on nothing: the fetch-failed case booked and
+    published Chad and Reeds boosts as ours on the spot. It is flagged now,
+    which the publisher defers and the ledger holds."""
+    print("page boosts with nothing behind them are unverified")
+    real_get = bf.requests.get
+
+    def tardbox(html):
+        return {"type": "incoming", "state": "settled", "appId": 4, "amount": 33000,
+                "description": "rss::payment::boost https://tardbox.com/boost/abc123",
+                "paymentHash": "9a" * 32, "settledAt": "2026-09-18T20:00:19Z"}, html
+
+    def row(label, value):
+        return (f'<div class="boost-field"><strong class="boost-label">{label}:</strong>'
+                f'<span class="boost-value">{value}</span></div>')
+    try:
+        tx, _ = tardbox(None)
+        bf.requests.get = _no_network
+        info = bf.classify_lb_tx(tx, _offline_cache())
+        check("Tardbox page not fetched → accepted but unverified",
+              bool(info) and info["feed_unverified"] is True and not info["episode_number"])
+
+        bf.requests.get = lambda u, **kw: _Resp(row("Amount", "109 sats") + row("App", "BoostMeBitch"))
+        info = bf.classify_lb_tx(tx, _offline_cache())
+        check("page read, no Show row, no episode → unverified",
+              bool(info) and info["feed_unverified"] is True)
+
+        bf.requests.get = lambda u, **kw: _Resp(
+            row("Episode", "Bitcoin Is For Everyone | Ep. 039") + row("Amount", "109 sats"))
+        info = bf.classify_lb_tx(tx, _offline_cache())
+        check("no Show row but an LB episode number → verified",
+              bool(info) and info["feed_unverified"] is False and info["episode_number"] == "039")
+
+        bf.requests.get = lambda u, **kw: _Resp(
+            row("Show", "Local Bitcoiners") + row("Amount", "109 sats"))
+        info = bf.classify_lb_tx(tx, _offline_cache())
+        check("Show row names us, no episode (a show boost) → verified",
+              bool(info) and info["feed_unverified"] is False)
+
+        bf.requests.get = lambda u, **kw: _Resp(
+            row("Show", "Chad and Reeds Podcast") + row("Amount", "109 sats"))
+        cache = _offline_cache()
+        check("Show row names another show → refused, as before",
+              bf.classify_lb_tx(tx, cache) is None and bf.refused_this_run(cache, "9a" * 32))
+
+        cm = {"type": "incoming", "state": "settled", "appId": 4, "amount": 3000,
+              "description": "rss::payment::boost https://castamatic.com/boost/xyz",
+              "paymentHash": "8f" * 32, "settledAt": "2026-08-28T11:30:58Z"}
+        bf.requests.get = _no_network
+        info = bf.classify_lb_tx(cm, _offline_cache())
+        check("Castamatic JSON not fetched → accepted but unverified",
+              bool(info) and info["feed_unverified"] is True)
+
+        class _Json(_Resp):
+            def __init__(self, data):
+                super().__init__("")
+                self._data = data
+            def json(self):
+                return self._data
+        bf.requests.get = lambda u, **kw: _Json({"item_title": "New Episode", "value_msat_total": 9000})
+        info = bf.classify_lb_tx(cm, _offline_cache())
+        check("JSON read, names no feed, no LB episode → unverified",
+              bool(info) and info["feed_unverified"] is True)
+
+        bf.requests.get = lambda u, **kw: _Json(
+            {"feed_title": "Local Bitcoiners", "item_title": "New Episode", "value_msat_total": 9000})
+        info = bf.classify_lb_tx(cm, _offline_cache())
+        check("JSON names our feed → verified", bool(info) and info["feed_unverified"] is False)
+
+        bf.requests.get = lambda u, **kw: _Json(
+            {"item_title": "Bitcoin Is For Everyone | Ep. 039", "value_msat_total": 9000})
+        info = bf.classify_lb_tx(cm, _offline_cache())
+        check("no feed field but an LB episode number → verified",
+              bool(info) and info["feed_unverified"] is False)
+    finally:
+        bf.requests.get = real_get
+
+    src = (Path(__file__).resolve().parent.parent
+           / "boost-publisher" / "local_bitcoiners_boosts.py").read_text()
+    check("the publisher's defer keys on the flag for every fountain_boost-source app",
+          'if info["source"] == "fountain_boost" and info.get("feed_unverified"):' in src)
+
+
 def main():
     for t in (test_feed_verdict, test_host_matching, test_unknown_host_feed,
               test_classify_dispatch, test_no_substring_host_dispatch,
               test_registry, test_wallet_gate, test_unrouted_records,
               test_boost_session, test_podhome_move,
-              test_episode_page_link, test_keysend_episode_id_map):
+              test_episode_page_link, test_keysend_episode_id_map,
+              test_no_id_keysend_publishes, test_retry_later,
+              test_refusal_is_final, test_page_boost_unverified):
         t()
         print()
     if FAILURES:

@@ -1,14 +1,36 @@
 #!/usr/bin/env python3
-"""Is every Local Bitcoiners boost represented on Nostr exactly once?
+"""Is every Local Bitcoiners boost on the boost page, and on Nostr exactly once?
 
-Read-only. Signs nothing, publishes nothing, pays nothing — it compares three
+Read-only. Signs nothing, publishes nothing, pays nothing — it compares five
 views of the same boosts and reports where they disagree:
 
-  the node      data/sats.csv — every boost that actually landed
+  the hub       Alby Hub's transaction list — every payment that landed
+  the ledger    data/sats.csv — every payment the bots called an LB boost
+  the wall      /api/boost-wall — every card the boost page can show
   the relays    kind-1 notes carrying LB's NIP-73 feed tag
   the index     onlyboosts.social/api/v1 — what a global consumer can see
 
-Three findings, in the order they matter:
+The first three are the bots' own files and are checked first (2026-12-02;
+before that the audit never looked at the wall, and three boosts sat missing
+from the page for weeks with every run green):
+
+  NO CARD      a boost in the ledger with no card on the wall. The hosts read
+               boosts off that page, so this is the one that costs a booster
+               their shout-out.
+  UNACCOUNTED  a boost-shaped payment in an ingest wallet that is in neither
+               the ledger nor the unrouted log: nobody booked it and nobody
+               refused it. A website leg whose kind 30078 never turned up
+               ends here.
+  MISFILED     a ledger row whose payment the classifier has refused on some
+               run (its hash is in bots/sats-log/unrouted.csv): another
+               show's boost booked as ours.
+  UNPLACED     a ledger boost from an app, with no episode and not show-level:
+               the shape every misfiled Chad and Reeds row had.
+  ORPHAN CARD  a card whose payment has no ledger row: published, then never
+               booked (or booked and removed). Two misfiled notes were found
+               only this way.
+
+Then the Nostr side, three findings, in the order they matter:
 
   DOUBLE      one payment, two indexed notes. The failure mode this whole
               project has to avoid: a donor's sats counted twice on a public
@@ -19,8 +41,9 @@ Three findings, in the order they matter:
               note for a boost already on Nostr is exactly the duplication
               we're avoiding. It's an indexer bug to fix, so it gets flagged.
   UNCOVERED   a boost on the node that reached Nostr not at all. Expected while
-              CLAIM_BOOST_TAGS is off (that's the gap the flag closes); after
-              it's on, each one is a claim that didn't happen.
+              CLAIM_BOOST_TAGS is off (that's the gap the flag closes); it has
+              been on since 2026-08-18, so each one is a claim that didn't
+              happen and is filed with NO CARD.
 
 Limitation, stated because it shapes the numbers: the relay sweep only counts a
 note as a boost note if it carries a `t` topic tag or an `amount` tag. Fountain
@@ -32,6 +55,9 @@ reported; only the bucket differs.
     python3 coverage_audit.py                      # last 3 days, report only
     python3 coverage_audit.py --days 14
     python3 coverage_audit.py --open-issue         # file findings on GitHub
+    python3 coverage_audit.py --local              # ledger / wall / hub only
+
+The pure parts are tested offline by test_coverage_audit.py beside this file.
 """
 
 import argparse
@@ -47,10 +73,20 @@ _BOTS_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BOTS_ROOT / "shared"))
 
 import onlyboosts_coverage as cov
+from boost_formatter import (FEED_UNVERIFIED_HOLD_SEC, LB_WEBSITE_RE,
+                             UNROUTED_FILE, WEBSITE_30078_RETRY_SEC,
+                             load_refused_hashes)
+from boost_wall import EXCLUDED_EVENT_IDS, WALL_PATH
 from collector_common import query_relay
+from feeds import LB, is_ingest_tx
 from nostr_utils import BOOST_SCAN_RELAYS
 
 SATS_CSV = _BOTS_ROOT.parent / "data/sats.csv"
+PUBLISHED_EVENTS = Path(__file__).resolve().parent / "published_events.json"
+# What the boost page fetches. The local file is what the bots wrote; a card
+# in the file and not at the URL is a push that did not land.
+WALL_URL = "https://localbitcoiners.com/api/boost-wall"
+BACKFILL_METHOD_PREFIX = "nostr backfill ("
 
 # Findings are filed where the fix lives, not where the audit runs.
 #
@@ -66,21 +102,24 @@ REPO_INDEX = "ReedBTC/onlyboosts"
 REPO_BOTS = "ReedBTC/localbitcoiners"
 ISSUE_TITLE_GAP = "[coverage] Local Bitcoiners boost notes on Nostr that OnlyBoosts hasn't indexed"
 ISSUE_TITLE_DOUBLE = "[coverage] A Local Bitcoiners boost is represented twice on OnlyBoosts"
+ISSUE_TITLE_MISSING = "[coverage] A Local Bitcoiners boost is missing from the boost page"
+ISSUE_TITLE_MISFILED = "[coverage] Another show's payment is in the Local Bitcoiners ledger or on the wall"
 MARKER = "<!-- lb-coverage-audit -->"
 
 BOOST_TOPIC_TAGS = {"boost", "boostagram", "value4value"}
 
 
-def node_boosts(days):
-    """Boosts that settled on the node in the window, newest last."""
-    cutoff = time.time() - days * 86400
+def node_boosts(days=None, path=None):
+    """Boosts that settled on the node in the window, newest last. `days=None`
+    is the whole ledger."""
+    cutoff = time.time() - days * 86400 if days is not None else None
     out = []
-    with SATS_CSV.open() as fh:
+    with Path(path or SATS_CSV).open(newline="") as fh:
         for r in csv.DictReader(fh):
             if r.get("kind") != "boost":
                 continue
             ts = cov._ts(r.get("settled_at"))
-            if ts is None or ts < cutoff:
+            if ts is None or (cutoff is not None and ts < cutoff):
                 continue
             out.append({
                 "settled_at":   r["settled_at"],
@@ -95,9 +134,138 @@ def node_boosts(days):
                 "message":      r.get("message") or "",
                 "total_sats":   int(float(r.get("total_sats") or 0)),
                 "payment_hash": r.get("payment_hash", ""),
+                "show_level":   (r.get("show_level") or "").lower() == "true",
+                "method":       r.get("total_sats_method") or "",
             })
     out.sort(key=lambda b: b["settled_ts"])
     return out
+
+
+# ── the bots' own files: hub, ledger, wall ───────────────────────────────
+
+def load_wall_records(url=WALL_URL, path=None):
+    """(served, local): the wall as the site serves it and as the bots wrote
+    it. `served` is None when the URL cannot be read, and the caller then
+    judges against the local file and says so."""
+    served = None
+    try:
+        import requests
+        resp = requests.get(url, headers={"User-Agent": "lb-coverage-audit/1"}, timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+        served = data if isinstance(data, list) else None
+    except Exception as e:
+        print(f"  [warn] {url} unreadable ({e}) — judging cards against the local file")
+    try:
+        local = json.loads(Path(path or WALL_PATH).read_text())
+    except Exception:
+        local = []
+    return served, local if isinstance(local, list) else []
+
+
+def hidden_hashes(published, excluded=EXCLUDED_EVENT_IDS):
+    """Payments whose notes were hidden on purpose (boost_wall's exclusion
+    list): no card is the intended state, not a finding."""
+    return {ph for ph, rec in (published or {}).items()
+            if isinstance(rec, dict)
+            and ({rec.get("event_id"), rec.get("reply_id")} & set(excluded))}
+
+
+def is_boost_shaped(tx):
+    """A settled incoming payment that announces itself as a boost, by the
+    three shapes the classifier routes on: a keysend boostagram, an
+    `rss::payment::boost` BOLT11 memo, the website's leg memo. Deliberately
+    ignorant of which show it is for; that is what the ledger and the
+    unrouted log are compared against."""
+    if tx.get("type") != "incoming" or tx.get("state") != "settled":
+        return False
+    desc = (tx.get("description") or "").strip()
+    bg = tx.get("boostagram") or {}
+    return (bg.get("action") == "boost"
+            or desc.startswith("rss::payment::boost")
+            or bool(LB_WEBSITE_RE.match(desc)))
+
+
+def unaccounted_age_sec(tx):
+    """How long the bots may legitimately still be holding a payment: the
+    publisher and the ledger retry a website leg with no kind 30078 for
+    WEBSITE_30078_RETRY_SEC and hold an unverified boost for
+    FEED_UNVERIFIED_HOLD_SEC. An hour on top for the timers."""
+    desc = (tx.get("description") or "").strip()
+    hold = WEBSITE_30078_RETRY_SEC if LB_WEBSITE_RE.match(desc) else FEED_UNVERIFIED_HOLD_SEC
+    return hold + 3600
+
+
+def find_unaccounted(txs, ledger_hashes, refused, now, cutoff):
+    """Boost-shaped payments in an ingest wallet that nobody booked and
+    nobody refused."""
+    out = []
+    for tx in txs:
+        if not is_boost_shaped(tx) or not is_ingest_tx(tx, LB):
+            continue
+        ts = cov._ts(tx.get("settledAt"))
+        if ts is None or ts < cutoff or now - ts < unaccounted_age_sec(tx):
+            continue
+        ph = tx.get("paymentHash") or ""
+        if ph in ledger_hashes or ph in refused:
+            continue
+        out.append(tx)
+    out.sort(key=lambda t: t.get("settledAt") or "")
+    return out
+
+
+def local_findings(ledger, served, local, refused, hidden, now, cutoff, card_age_sec):
+    """The four checks that need only the bots' own files. `ledger` is every
+    boost row (node_boosts(None)); the windowed checks cut at `cutoff`,
+    MISFILED reads the whole ledger because a refusal never expires."""
+    judged = served if served is not None else local
+    card_hashes = {r.get("payment_hash") for r in judged if r.get("payment_hash")}
+    local_hashes = {r.get("payment_hash") for r in local if r.get("payment_hash")}
+    ledger_hashes = {b["payment_hash"] for b in ledger}
+
+    no_card, misfiled, unplaced = [], [], []
+    for b in ledger:
+        ph = b["payment_hash"]
+        if ph in refused:
+            misfiled.append(b)
+        if b["settled_ts"] < cutoff:
+            continue
+        backfill = b["method"].startswith(BACKFILL_METHOD_PREFIX)
+        if (b["source"] not in ("website", "lb_donation") and not backfill
+                and not b["episode_number"] and not b["show_level"]):
+            unplaced.append(b)
+        if (ph not in card_hashes and ph not in hidden
+                and now - b["settled_ts"] > card_age_sec):
+            if backfill:
+                why = "backfilled row, no show note was ever published"
+            elif served is not None and ph in local_hashes:
+                why = "card is in the local wall file, the site does not serve it"
+            else:
+                why = "no card"
+            no_card.append((b, why))
+
+    orphans = []
+    for r in judged:
+        ph = r.get("payment_hash")
+        ts = cov._ts(r.get("settled_at"))
+        if ph and ts is not None and ts >= cutoff and ph not in ledger_hashes:
+            orphans.append(r)
+    return {"no_card": no_card, "misfiled": misfiled,
+            "unplaced": unplaced, "orphans": orphans}
+
+
+def hub_transactions(since_ts):
+    """The hub's transactions back to `since_ts`, or None when the hub cannot
+    be read (the caller reports the check as not run; it is never a clean
+    result). Imports the publisher for its paged fetch."""
+    try:
+        import local_bitcoiners_boosts as pub
+        config = pub.load_config(pub.CREDENTIALS_FILE)
+        since = datetime.fromtimestamp(since_ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return pub.fetch_transactions(config, since)
+    except Exception as e:
+        print(f"  [warn] Alby Hub unreadable ({type(e).__name__}: {e}) — UNACCOUNTED not checked")
+        return None
 
 
 def relay_boost_notes(since_ts):
@@ -120,36 +288,130 @@ def relay_boost_notes(since_ts):
     return seen
 
 
+def fmt_boost(b):
+    return (f"{b['settled_at'][:16]}  {b['source']:<15} {b['app']:<20} "
+            f"{b['total_sats']:>8,} sats  {'npub' if b['sender_npub'] else 'anon'}")
+
+
+def local_report(found, unaccounted, hub_ok, served_ok, days, card_age_hours):
+    """(lines, missing, misfiled): the report lines for the bots' own files
+    and whether each issue class has anything in it."""
+    lines = [f"Ledger, wall and hub: last {days} day(s), cards judged after "
+             f"{card_age_hours:g}h" + ("" if served_ok else "  (LOCAL wall file; the site's copy was unreadable)")]
+    if found["no_card"]:
+        lines.append(f"NO CARD — {len(found['no_card'])} ledger boost(s) with no card on the boost page:")
+        for b, why in found["no_card"]:
+            ep = f"Ep{b['episode_number']}" if b["episode_number"] else ("show" if b["show_level"] else "no episode")
+            lines.append(f"  {fmt_boost(b)}  {ep:<10} {b['payment_hash'][:12]}  {why}")
+    if unaccounted:
+        lines.append(f"UNACCOUNTED — {len(unaccounted)} boost-shaped payment(s) neither booked nor refused:")
+        for tx in unaccounted:
+            lines.append(f"  {(tx.get('settledAt') or '')[:16]}  {int(tx.get('amount') or 0) // 1000:>8,} sats (our leg)  "
+                         f"{(tx.get('paymentHash') or '')[:12]}  {(tx.get('description') or '')[:60]!r}")
+    if not hub_ok:
+        lines.append("UNACCOUNTED — NOT CHECKED, the hub could not be read.")
+    if found["misfiled"]:
+        lines.append(f"MISFILED — {len(found['misfiled'])} ledger row(s) the classifier has refused (any date):")
+        for b in found["misfiled"]:
+            lines.append(f"  {fmt_boost(b)}  {b['payment_hash'][:12]}")
+    if found["unplaced"]:
+        lines.append(f"UNPLACED — {len(found['unplaced'])} app boost(s) with no episode and not show-level:")
+        for b in found["unplaced"]:
+            lines.append(f"  {fmt_boost(b)}  {b['payment_hash'][:12]}  {b['method']}")
+    if found["orphans"]:
+        lines.append(f"ORPHAN CARD — {len(found['orphans'])} card(s) whose payment has no ledger row:")
+        for r in found["orphans"]:
+            lines.append(f"  {(r.get('settled_at') or '')[:16]}  {r.get('app') or '?':<20} {r.get('sats') or 0:>8,} sats  "
+                         f"{r['payment_hash'][:12]}  note {(r.get('event') or {}).get('id', '')[:12]}")
+    missing = bool(found["no_card"] or unaccounted)
+    misfiled = bool(found["misfiled"] or found["unplaced"] or found["orphans"])
+    if not (missing or misfiled) and hub_ok:
+        lines.append("Every booked boost has a card and every boost-shaped payment is accounted for. ✅")
+    lines.append("")
+    return lines, missing, misfiled
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=3)
     # A boost younger than this is still in flight: the donor's client may not
     # have published yet, and OnlyBoosts indexes on a 5-minute cycle.
     ap.add_argument("--min-age-hours", type=float, default=24)
+    # A card normally lands within the publisher's ten minutes, or within the
+    # hour when it holds for the donor's own note. Three hours is past both.
+    ap.add_argument("--card-age-hours", type=float, default=3)
+    ap.add_argument("--local", action="store_true",
+                    help="ledger, wall and hub only; skip the relay sweep and OnlyBoosts")
     ap.add_argument("--open-issue", action="store_true")
     ap.add_argument("--dry-issue", action="store_true",
                     help="print what would be filed, file nothing")
     ap.add_argument("--repo-index", default=REPO_INDEX,
                     help="repo for notes OnlyBoosts hasn't indexed")
     ap.add_argument("--repo-bots", default=REPO_BOTS,
-                    help="repo for a boost represented twice")
+                    help="repo for everything the bots own")
     args = ap.parse_args()
+    filing = args.open_issue or args.dry_issue
+    now = time.time()
+    cutoff = now - args.days * 86400
 
-    boosts = node_boosts(args.days)
-    if not boosts:
-        print("No boosts in window.")
-        return 0
-    since = boosts[0]["settled_ts"] - cov.QUERY_PAD_SEC
-
+    # ── the bots' own files first: they need no relay and no index ──────
+    ledger = node_boosts(None)
+    served, local = load_wall_records()
+    refused = load_refused_hashes(UNROUTED_FILE)
     try:
-        indexed = cov.fetch_indexed(since)
-    except cov.CoverageUnavailable as e:
-        print(f"[error] OnlyBoosts API unreachable: {e}")
-        return 1
+        published = json.loads(PUBLISHED_EVENTS.read_text())
+    except Exception:
+        published = {}
+    found = local_findings(ledger, served, local, refused, hidden_hashes(published),
+                           now, cutoff, args.card_age_hours * 3600)
+    txs = hub_transactions(cutoff)
+    unaccounted = (find_unaccounted(txs, {b["payment_hash"] for b in ledger}, refused, now, cutoff)
+                   if txs is not None else [])
+    lines, missing, misfiled = local_report(found, unaccounted, txs is not None,
+                                            served is not None, args.days, args.card_age_hours)
+
+    # ── then Nostr: the relays and the index ────────────────────────────
+    rc = 0
+    doubles, index_gaps, uncovered = [], [], []
+    boosts = [b for b in ledger if b["settled_ts"] >= cutoff]
+    if args.local:
+        pass
+    elif not boosts:
+        lines.append("No boosts in window.")
+    else:
+        since = boosts[0]["settled_ts"] - cov.QUERY_PAD_SEC
+        try:
+            indexed = cov.fetch_indexed(since)
+        except cov.CoverageUnavailable as e:
+            # The local findings above are still printed and filed; the exit
+            # code says the Nostr half did not run.
+            lines.append(f"[error] OnlyBoosts API unreachable: {e} — Nostr coverage NOT checked")
+            indexed, rc = None, 1
+        if indexed is not None:
+            doubles, index_gaps, uncovered = nostr_findings(boosts, indexed, now, args, lines)
+
+    report = "\n".join(lines)
+    print(report)
+
+    if filing:
+        if index_gaps:
+            file_issue(args.repo_index, ISSUE_TITLE_GAP, report, args.dry_issue)
+        if doubles:
+            file_issue(args.repo_bots, ISSUE_TITLE_DOUBLE, report, args.dry_issue)
+        if missing or uncovered:
+            file_issue(args.repo_bots, ISSUE_TITLE_MISSING, report, args.dry_issue)
+        if misfiled:
+            file_issue(args.repo_bots, ISSUE_TITLE_MISFILED, report, args.dry_issue)
+    return rc
+
+
+def nostr_findings(boosts, indexed, now, args, lines):
+    """The original three: DOUBLE, INDEX GAP, UNCOVERED. Appends its report
+    to `lines`."""
+    since = boosts[0]["settled_ts"] - cov.QUERY_PAD_SEC
     notes = relay_boost_notes(since)
     indexed_ids = {r["id"] for r in indexed}
 
-    now = time.time()
     old_enough = [b for b in boosts if now - b["settled_ts"] > args.min_age_hours * 3600]
 
     # Assign notes to payments one-for-one before judging either side. Counting
@@ -185,12 +447,8 @@ def main():
                   if ev["id"] not in indexed_ids
                   and now - ev.get("created_at", 0) > args.min_age_hours * 3600]
 
-    def fmt_boost(b):
-        return (f"{b['settled_at'][:16]}  {b['source']:<15} {b['app']:<20} "
-                f"{b['total_sats']:>8,} sats  {'npub' if b['sender_npub'] else 'anon'}")
-
-    lines = [
-        f"Window: last {args.days} day(s), boosts older than {args.min_age_hours}h",
+    lines += [
+        f"Nostr: last {args.days} day(s), boosts older than {args.min_age_hours}h",
         f"Node boosts: {len(boosts)} ({len(old_enough)} settled long enough to judge)",
         f"Indexed by OnlyBoosts: {len(indexed)}   Boost notes seen on relays: {len(notes)}",
         "",
@@ -216,19 +474,7 @@ def main():
         lines.append("")
     if not (doubles or index_gaps or uncovered):
         lines.append("Every boost in the window is represented exactly once. ✅")
-
-    report = "\n".join(lines)
-    print(report)
-
-    # Only DOUBLE and INDEX GAP are anomalies worth waking someone for.
-    # UNCOVERED is the known, expected gap until CLAIM_BOOST_TAGS is on, so it
-    # rides along in each body as context rather than filing an issue of its own.
-    if args.open_issue or args.dry_issue:
-        if index_gaps:
-            file_issue(args.repo_index, ISSUE_TITLE_GAP, report, args.dry_issue)
-        if doubles:
-            file_issue(args.repo_bots, ISSUE_TITLE_DOUBLE, report, args.dry_issue)
-    return 0
+    return doubles, index_gaps, uncovered
 
 
 def _run(cmd):
@@ -240,7 +486,7 @@ def file_issue(repo, title, report, dry=False):
     body = (f"{MARKER}\nOpened automatically by `bots/boost-publisher/coverage_audit.py`\n"
             f"on the Local Bitcoiners bot box. Close it once the finding is resolved —\n"
             f"a still-open issue with this title suppresses the next report.\n\n"
-            f"Full audit output, including findings that belong to the other repo:\n\n"
+            f"Full audit output, including findings filed under another title:\n\n"
             f"```\n{report}\n```\n")
     if dry:
         print(f"\n[audit] DRY — would file in {repo}:\n  title: {title}\n{body}")
