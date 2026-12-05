@@ -363,6 +363,12 @@ that fail silently if missed:
   last good file in the Cache API (30 days, per data centre, `X-Boost-Wall:
   stale` when served) and a page shows its error only when even that is
   missing. The Primal thread_view fetch and the relay thread query are gone.
+- **A new wall format can be previewed.** Every host but the production
+  site (branch previews, local wrangler) serves
+  `relay.mynostr.app/boost_wall_preview.json` when the bots publish one
+  (`X-Boost-Wall: preview`), and falls back to the real file when it is
+  missing or older than 14 days. Production never reads it. The bots should
+  delete it after a cut-over.
 - **Merge order.** The site's retirement of the pre-Nostr sections assumes
   the file carries a record for every `kind: boost` ledger row. Merge this
   only after the bots side is live and the file is rebuilt, or those boosts

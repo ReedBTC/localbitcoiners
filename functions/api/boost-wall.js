@@ -58,6 +58,18 @@ function pickCorsOrigin(originHeader) {
 const LAST_GOOD_KEY = "https://localbitcoiners.com/__boost-wall-last-good";
 const LAST_GOOD_TTL_S = 30 * 24 * 3600;
 
+// A preview of a new wall format. When the bots change the file, they can put
+// a dry-run copy beside it as boost_wall_preview.json, and every host that is
+// not the production site (a branch's *.pages.dev preview, a local wrangler)
+// serves that copy instead, marked `X-Boost-Wall: preview`, so Reed can check
+// the change on his phone before either side ships. Production never reads
+// it. A copy older than PREVIEW_MAX_AGE_DAYS (by the upstream's Last-Modified)
+// is ignored, so one left behind after a cut-over cannot quietly stand in for
+// the real wall on later previews; the bots should still delete it.
+const BOOST_WALL_PREVIEW_URL = "https://relay.mynostr.app/boost_wall_preview.json";
+const PRODUCTION_HOSTS = new Set(["localbitcoiners.com", "www.localbitcoiners.com"]);
+const PREVIEW_MAX_AGE_DAYS = 14;
+
 function jsonResponse(body, corsHeaders, extra = {}) {
   return new Response(body, {
     status: 200,
@@ -96,17 +108,19 @@ function saveLastGood(context, text) {
   } catch {}
 }
 
-// The upstream read: { json } on a good file, { error } otherwise.
-async function fetchUpstream() {
+// The upstream read: { json, lastModified } on a good file, { error }
+// otherwise.
+async function fetchUpstream(url = BOOST_WALL_URL, cacheTtl = 300) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
   try {
-    const resp = await fetch(BOOST_WALL_URL, {
+    const resp = await fetch(url, {
       headers: { "User-Agent": "LocalBitcoiners-BoostWall-Proxy/1.0" },
-      cf: { cacheTtl: 300, cacheEverything: true },
+      cf: { cacheTtl, cacheEverything: true },
       signal: ctrl.signal,
     });
     if (!resp.ok) return { error: "Boost wall upstream returned an error" };
+    const lastModified = Date.parse(resp.headers.get("last-modified") || "");
     // ⚠️ resp.ok is NOT evidence the file exists. The upstream is a relay host,
     // and Caddy answers a path it doesn't serve with HTTP 200 and a 37-byte
     // body: "Please use a Nostr client to connect." Passing that through would
@@ -154,7 +168,7 @@ async function fetchUpstream() {
       json = new TextDecoder("utf-8").decode(buf);
     }
     if (!looksLikeJsonArray(json)) return { error: "Boost wall upstream did not return JSON" };
-    return { json };
+    return { json, lastModified };
   } catch (err) {
     return {
       error: err?.name === "AbortError" ? "Boost wall upstream timed out" : "Failed to fetch the boost wall",
@@ -176,6 +190,20 @@ export async function onRequest(context) {
 
   if (context.request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  let host = "";
+  try { host = new URL(context.request.url).hostname; } catch {}
+  if (!PRODUCTION_HOSTS.has(host)) {
+    const preview = await fetchUpstream(BOOST_WALL_PREVIEW_URL, 60);
+    const fresh = Number.isFinite(preview.lastModified)
+      && Date.now() - preview.lastModified < PREVIEW_MAX_AGE_DAYS * 86400_000;
+    if (preview.json && fresh) {
+      return jsonResponse(preview.json, corsHeaders, {
+        "Cache-Control": "no-store",
+        "X-Boost-Wall": "preview",
+      });
+    }
   }
 
   const { json, error } = await fetchUpstream();
