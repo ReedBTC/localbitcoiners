@@ -831,12 +831,6 @@ function renderEpisodePage(ep) {
     <div class="ep-boosts-list" data-ep-boosts-list></div>
   </section>
 
-  <!-- Pre-Nostr boost list — boosts that landed before the boost bot
-       started publishing kind-1 notes, so they never made it into the
-       thread above. Hydrated by ep-sats.js from /data/sats.json; ships
-       hidden, revealed only for episodes that have such boosts. -->
-  <section class="ep-supporter-section" data-ep-prenostr hidden></section>
-
   <p class="ep-back"><a href="/#episodes">← All episodes</a></p>
 </main>
 

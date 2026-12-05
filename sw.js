@@ -288,9 +288,17 @@
 // worklet, worker and vendored lamejs are new.
 // lb-v108 (2026-12-03): seven Chad and Reeds payments misfiled as LB boosts
 // are hidden (EXCLUDED_NOTE_IDS). boosts-thread.js is cached.
-// lb-v109 (2026-12-05): voice boosts (the lb-v107 entry above) reached main
-// after lb-v108, so they ship under this number.
-const VERSION = 'lb-v109';
+// lb-v110 (2026-12-05): the boost wall without the megathread. Cards come
+// from the wall file's records (show note, booster's note alone, or the
+// ledger for a boost with no note); the pre-Nostr sections on the episode
+// and stats pages are gone; no live relay fallback. boosts-thread.js,
+// boost-record.js, stats-boosts.js, ep-sats.js, stats.js, boosts.html,
+// stats.html and the CSS are cached.
+// lb-v112 (2026-12-05): voice boosts (the lb-v107 entry above) reach main
+// after lb-v110, and after lb-v111 (boost-wall-followups) when that lands
+// first, so they ship under this number. Never reuse lb-v109: it was this
+// branch's number before the boost wall merged.
+const VERSION = 'lb-v112';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

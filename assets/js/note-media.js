@@ -129,6 +129,10 @@ const SHARE_CARD_PATH_RE = /\/og\/boost\.png$/i
 const APP_BANNERS = new Set([
   'https://i.nostr.build/iQ4vHJ88xTrGZ36eey9lWJ.png', // OnlyBoosts, a boost
   'https://i.nostr.build/QoXlTuDurz3b4EqNefAzoC.png', // OnlyBoosts, a donation
+  // OnlyBoosts' banners since their 68bd57bf (2026-12): dated filenames, so
+  // the next redesign adds two more lines rather than replacing these.
+  'https://onlyboosts.social/assets/note-banner-boost-2026-12.png',
+  'https://onlyboosts.social/assets/note-banner-donation-2026-12.png',
   'https://i.nostr.build/a6G5FkkfTlSyfJ7z.png',       // this show's bot
 ])
 const LISTEN_LINK_RE = new RegExp('^https?://(?:www\\.)?(?:' + [

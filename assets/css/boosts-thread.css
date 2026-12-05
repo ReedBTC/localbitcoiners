@@ -625,6 +625,13 @@ a.event-title:hover { color: var(--orange); }
   letter-spacing: 0.04em;
 }
 .note-footer a:hover { color: var(--orange); }
+/* A ledger card's footer (a boost with no note on Nostr): where the Nostr
+   link sits on every other card, in the same quiet type. */
+.note-footer .note-offline {
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  cursor: help;
+}
 
 .replies-heading {
   font-family: 'Playfair Display', Georgia, serif;

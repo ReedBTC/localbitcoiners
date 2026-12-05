@@ -209,6 +209,15 @@ check("index unavailable is counted, not treated as no match",
       dn.attach_donor_notes({"s2": {"event": {"id": "s2"}, "payment_hash": "ph2", "settled_at": "2026-10-14T17:46:40Z"}},
                             {}, {}, None, set_donor_note=dn.set_donor_note, fetch=False, log=lambda *a: None)["unmatched"]["index unavailable"] == 1)
 
+wall = {"a": {"event": {"id": "a"}, "payment_hash": "pa", "settled_at": "2026-10-14T17:46:40Z",
+              "donor_note_id": "n" * 64, "donor_event": {"id": "n" * 64}, "donor_match": "receipt"},
+        "b": {"event": {"id": "b"}, "payment_hash": "pb", "settled_at": "2026-10-14T17:55:40Z"}}
+pe = {"pb": {"event_id": "b", "donor_note_id": "n" * 64, "donor_match": "npub"}}
+st = dn.attach_donor_notes(wall, pe, {}, None, set_donor_note=dn.set_donor_note, fetch=False, log=lambda *a: None)
+check("a note another record carries is not read back from published_events",
+      "donor_note_id" not in wall["b"] and st["rejected"]["known note is on another record"] == 1
+      and wall["a"]["donor_note_id"] == "n" * 64)
+
 print("decide match_out")
 out = {}
 d, why = cov.decide(info(ALICE_NPUB, msg="thanks for the great show"),

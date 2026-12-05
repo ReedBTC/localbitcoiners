@@ -1,11 +1,12 @@
 /* Stats page — "Biggest Boosts" feed.
  *
- * Fetches the show-wide boost mega-thread (same fetch + render path as
- * /boosts.html and the episode pages) and renders the biggest bot boost
- * notes largest-first: the top TOP_MONTH of the last MONTH_WINDOW_DAYS days
- * (33, not 30 — see the range comment below), or the top TOP_ALL of all
- * time. Replies to those boosts are not shown. The sat amount is parsed
- * from the bot's "💰 N sats" line in the note content.
+ * Fetches the boost wall (same fetch + render path as /boosts.html and the
+ * episode pages) and renders the biggest boosts largest-first: the top
+ * TOP_MONTH of the last MONTH_WINDOW_DAYS days (33, not 30 — see the range
+ * comment below), or the top TOP_ALL of all time. Replies to those boosts
+ * are not shown. The sat amount is the wall record's. Since 2026-12-05 this
+ * includes the boosts with no note on Nostr (ledger cards), which had their
+ * own "Biggest Pre-Nostr Boosts" section before.
  *
  * Hooks the shared boost-actions module in so every card gets the same
  * Reply/Repost/Like/Zap bar /boosts.html shows.
@@ -13,11 +14,7 @@
 import {
   fetchBoostThread,
   renderNoteCard,
-  setCachedProfile,
-  registerEvent,
-  fetchProfilesFromPrimal,
   getBoostMeta,
-  STATIC_RELAYS,
 } from '/assets/js/boosts-thread.js'
 import { boostSatsOf, boostTimeOf } from '/assets/js/boost-record.js'
 import { configureBoostActions } from '/assets/js/boost-actions.js'
@@ -80,29 +77,14 @@ function updateSub() {
     : 'The ' + TOP_ALL + ' biggest boosts of all time'
 }
 
-// Bot boost notes that were published un-threaded — no `e` tag links
-// them to the mega-thread, so fetchBoostThread can't see them. Hardcoded
-// here so they still show in this feed. The bot threads notes correctly
-// now, so this list shouldn't need to grow.
-const EXTRA_BOOST_IDS = [
-  // npub1vpx9596… 10,420 sats, Ep 1 — a top-5 all-time boost, published
-  // un-threaded on 2026-04-22 (nevent1qqsrg23qx…).
-  '342a2036d29d57622d15338b10bc36e5f4055e178640e2e06b2e781cfd6f00f3',
-]
-
 ;(async function init() {
   const container = document.querySelector('[data-stats-boosts]')
   if (!container) return
 
-  // The thread fetch and the un-threaded extras are independent —
-  // run them together.
-  const [result, extras] = await Promise.all([
-    fetchBoostThread().catch((e) => {
-      console.warn('[stats-boosts] thread fetch failed', e)
-      return null
-    }),
-    fetchEventsById(EXTRA_BOOST_IDS, STATIC_RELAYS).catch(() => []),
-  ])
+  const result = await fetchBoostThread().catch((e) => {
+    console.warn('[stats-boosts] thread fetch failed', e)
+    return null
+  })
 
   if (!result || result.error || !result.rootEvent) {
     container.innerHTML =
@@ -110,80 +92,35 @@ const EXTRA_BOOST_IDS = [
     return
   }
 
-  // Seed the extras into the shared caches so renderNoteCard resolves
-  // them — and their authors — the same way it does thread notes.
-  for (const ev of extras) registerEvent(ev)
-  const extraPubkeys = [...new Set(extras.map((e) => e.pubkey).filter(Boolean))]
-  if (extraPubkeys.length) {
-    const profiles = await fetchProfilesFromPrimal(extraPubkeys).catch(() => new Map())
-    for (const [pk, p] of profiles) setCachedProfile(pk, p)
-  }
-
   // Register the action bar BEFORE the first paint so every card we
   // render below picks it up (same ordering ep-boosts.js relies on).
   configureBoostActions({
     rootEvent: result.rootEvent,
     childrenOf: result.childrenOf,
-    rerender: () => repaint(result.rootEvent, result.childrenOf, container, extras),
+    rerender: () => repaint(result.rootEvent, result.childrenOf, container),
   })
   mountRangeControl((key) => {
     range = key
-    repaint(result.rootEvent, result.childrenOf, container, extras)
+    repaint(result.rootEvent, result.childrenOf, container)
   })
-  repaint(result.rootEvent, result.childrenOf, container, extras)
+  repaint(result.rootEvent, result.childrenOf, container)
 })().catch((err) => {
   console.error('[stats-boosts] init failed', err)
 })
 
 // Sats off the wall record first, else parsed from the bot note's "💰 N
-// sats" line (the un-threaded extras, the relay fallback). Non-boost notes
+// sats" line (a megathread note without a record). Non-boost notes
 // (human replies posted straight to the root) have neither and resolve to
 // 0, so they fall below the threshold. The card may show the booster's own
 // note, which carries no amount; never read the shown note's text.
 function boostSats(ev) { return boostSatsOf(ev, getBoostMeta(ev.id)) }
 function boostTime(ev) { return boostTimeOf(ev, getBoostMeta(ev.id)) }
 
-// Minimal direct-relay fetch for specific event ids — used only for the
-// hardcoded un-threaded extras above (boosts-thread.js has no exported
-// fetch-by-id, and these notes aren't reachable through the thread).
-function fetchEventsById(ids, relays) {
-  if (!ids.length) return Promise.resolve([])
-  const queryOne = (url) => new Promise((resolve) => {
-    let ws
-    const timer = setTimeout(() => { try { ws.close() } catch {} ; resolve([]) }, 6000)
-    try { ws = new WebSocket(url) } catch (e) { clearTimeout(timer); return resolve([]) }
-    const sub = 'sx' + Math.random().toString(36).slice(2, 8)
-    const got = []
-    // kinds is not optional in practice: several relays reject a filter that
-    // carries only ids (purplepag.es answers `blocked: filters must specify at
-    // least one kind`), and these extras are all kind 1 anyway.
-    ws.onopen = () => ws.send(JSON.stringify(['REQ', sub, { kinds: [1], ids }]))
-    ws.onmessage = (e) => {
-      let m
-      try { m = JSON.parse(e.data) } catch { return }
-      if (m[0] === 'EVENT' && m[1] === sub && m[2]) got.push(m[2])
-      else if (m[0] === 'EOSE') { clearTimeout(timer); try { ws.close() } catch {} ; resolve(got) }
-    }
-    ws.onerror = () => { clearTimeout(timer); resolve([]) }
-  })
-  return Promise.all(relays.map(queryOne)).then((lists) => {
-    const byId = new Map()
-    for (const list of lists) for (const ev of list) if (ev && ev.id) byId.set(ev.id, ev)
-    return [...byId.values()]
-  })
-}
-
-function repaint(rootEvent, childrenOf, container, extras) {
+function repaint(rootEvent, childrenOf, container) {
   updateSub()
   const start = rangeStart()
-  const directReplies = childrenOf.get(rootEvent.id) || []
-  const seen = new Set()
-  const anchors = directReplies
-    .concat(extras || [])
+  const anchors = (childrenOf.get(rootEvent.id) || [])
     .filter((ev) => {
-      // De-dupe in case an "extra" id also turns up in the thread.
-      if (!ev || !ev.id || seen.has(ev.id)) return false
-      seen.add(ev.id)
       if (boostTime(ev) < start) return false
       return boostSats(ev) > 0   // boosts only; human replies carry no sats
     })

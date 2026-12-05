@@ -32,6 +32,7 @@ from urllib.parse import urlparse
 _BOTS_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BOTS_ROOT / "shared"))
 from nostr_utils import hex_to_npub, npub_to_hex, scrape_fountain_episode
+import ob_engine
 # The feed registry: which show a payment belongs to, and which of our Alby Hub
 # wallets feed this show's pipeline. Every feed-identity constant in this module
 # is a view onto feeds.LB, so a show is described in exactly one place.
@@ -674,6 +675,7 @@ def make_cache():
         "episode_id_map_dirty":  False,
         "castamatic_boosts":     {},    # boost url -> Castamatic JSON metadata
         "tardbox_boosts":        {},    # boost url -> parsed Tardbox HTML fields
+        "boost_descriptors":     {},    # boost url (with ?payment=) -> normalised x-rss-payment descriptor (or None)
         "unrouted":              [],    # boost-shaped payments no feed claimed (see record_unrouted)
         "retry_later":           {},    # payment hash -> why the classifier could not finish (see mark_retry_later)
     }
@@ -1050,6 +1052,15 @@ def lookup_fountain_sender(episode_id, settled_at, truncated_message, cache):
     if not episode_id:
         return None, "", None
     comments = fetch_fountain_comments(episode_id, cache)
+    # Fountain lists every note that carries the episode's tags as a comment,
+    # the show's own boost notes among them (type POST, no satoshis). Such a
+    # note quotes the booster's message, so the substring fallback matched it
+    # and returned the show as the booster and the show's whole note as the
+    # message (seen in the 2026-12-05 replay: Ep. 034 "Courage!", Ep. 035).
+    # The show's account counts only when the comment is a boost it paid for.
+    comments = [c for c in (comments or [])
+                if not ((c.get("action") or {}).get("pubkey") == FOUNTAIN_VIEWER
+                        and not (c.get("action") or {}).get("satoshis"))]
     if not comments:
         return None, "", None
 
@@ -1518,7 +1529,7 @@ def classify_lb_tx(tx, cache=None):
         return _classify_website(tx, m.group(1), payment_hash, settled_at, our_msats, cache)
 
     if desc.startswith("rss::payment::boost"):
-        return _classify_fountain_boost(tx, desc, payment_hash, settled_at, our_msats, cache)
+        return _classify_bolt11_boost(tx, desc, payment_hash, settled_at, our_msats, cache)
 
     if desc.startswith("rss::payment::stream"):
         return _classify_fountain_stream(tx, desc, payment_hash, settled_at, our_msats, cache)
@@ -1835,6 +1846,160 @@ def _classify_website(tx, ep_num_padded, payment_hash, settled_at, our_msats, ca
     })
     return info
 
+# ── The payment descriptor behind a boost page (x-rss-payment) ──────────────
+#
+# A boost page answers a HEAD request with an `x-rss-payment` header: the app's
+# own JSON statement of the payment (measured 2026-12-05 on Fountain,
+# Castamatic and BoostBox / tardbox.com; 38 of 38 sampled payments back to
+# 2026-08-19 still answered). It names the feed and the episode by guid, the
+# booster's npub when the app knows it, the boost's whole amount and the whole
+# message. The OnlyBoosts boost bot has read it since its first version; the
+# reader is theirs (ob_engine.boostagram), unedited.
+#
+# What it settles here, for every BOLT11 boost page:
+#   feed      `feed_guid` is the show. Another show's guid is a refusal before
+#             any page is scraped (the seven Chad and Reeds payments of 2026
+#             all carried their own feed's guid here), and ours clears
+#             `feed_unverified` with no page check.
+#   booster   `sender_npub`, for a boost the comments API cannot name: a
+#             Fountain boost sent without a comment has no comment to match.
+#   episode   `item_guid`, the feed's own <guid>, with no Fountain id involved.
+#   amount    `value_msat_total`, in place of dividing our leg by the split.
+#   message   whole, where the memo is cut at 40-odd characters.
+#
+# FAIL-SAFE: no header, an unreadable header, or a descriptor whose leg is not
+# this payment's amount, and every reader below runs exactly as it did before.
+# The descriptor fills what they left empty; it overrides none of their finds.
+DESCRIPTOR_AMOUNT_METHOD = "boost descriptor"
+# Methods under which a reader already holds the booster's stated total.
+_EXACT_PAGE_METHODS = {"fountain api", "castamatic api", "tardbox"}
+# A descriptor is per payment, and its leg is the invoice amount. One sat of
+# slack for an app that rounds.
+_DESCRIPTOR_LEG_SLACK_MSATS = 1000
+
+
+def fetch_boost_descriptor(url):
+    """The raw x-rss-payment JSON behind a boost URL, or None. A name of its
+    own so the tests can stand in for the network."""
+    return ob_engine.boostagram.fetch_descriptor(url)
+
+
+def read_boost_descriptor(desc, cache):
+    """The normalised descriptor of the boost a `rss::payment::` memo points
+    at, or None. `parse_description` above drops the `?payment=<id>` query,
+    and without it the page is the episode's, not the payment's, so the URL is
+    read with OnlyBoosts' parser, which keeps it. Cached per run by URL."""
+    parsed = ob_engine.boostagram.parse_description(desc or "")
+    if not parsed or not parsed.get("url"):
+        return None
+    url = parsed["url"]
+    store = cache.setdefault("boost_descriptors", {}) if cache is not None else {}
+    if url in store:
+        return store[url]
+    out = None
+    try:
+        raw = fetch_boost_descriptor(url)
+        if isinstance(raw, dict) and raw:
+            out = ob_engine.boostagram.normalize(raw, "bolt11")
+    except Exception as e:
+        print(f"  [warn] payment descriptor unreadable for {url[:80]}: {e}")
+    store[url] = out
+    return out
+
+
+def _descriptor_is_this_payment(d, our_msats):
+    leg = d.get("value_msat")
+    if not leg:
+        return True          # states no leg: nothing to contradict
+    return abs(int(leg) - int(our_msats or 0)) <= _DESCRIPTOR_LEG_SLACK_MSATS
+
+
+def apply_boost_descriptor(info, d, cache):
+    """Lay the app's own statement of a boost over what the page readers
+    found. Fills what they left empty and never replaces what they found; a
+    disagreement is printed and the reader's value stands."""
+    ph = (info.get("payment_hash") or "")[:12]
+    info["descriptor"] = d
+    if (d.get("feed_guid") or "").strip().lower() == LB_FEED_GUID.lower():
+        info["feed_unverified"] = False
+
+    # Episode: the feed's own guid, when the feed has that item.
+    guid = (d.get("item_guid") or "").strip()
+    if guid and not info.get("show_level") and cache is not None:
+        entry = build_rss_item_index(cache).get(guid)
+        if entry is not None:
+            num = _extract_episode_number(entry.get("title"))
+            have = info.get("episode_number")
+            if have and num and have != num:
+                print(f"  [review] {ph}… descriptor names Ep. {num}, the page Ep. {have} "
+                      f"— keeping the page's")
+            else:
+                info["item_guid"] = guid
+                if not have and num:
+                    info["episode_number"] = num
+                    info["episode_title"]  = info.get("episode_title") or entry.get("title")
+                    info["guests"]         = info.get("guests") or entry.get("guests", [])
+                    fid = entry.get("fountain_id") or _ensure_episode_id_map(cache).get(num)
+                    if fid and not info.get("episode_id"):
+                        info["episode_id"]  = fid
+                        info["episode_url"] = info.get("episode_url") or f"{_FOUNTAIN_EPISODE_URL}{fid}"
+
+    # Booster: an npub the readers could not find.
+    npub = (d.get("sender_npub") or "").strip()
+    if npub and _RECEIPT_NPUB_RE.match(npub) and npub_to_hex(npub):
+        have = info.get("sender_npub")
+        if not have:
+            info["sender_npub"] = npub
+            info["sender_npub_from"] = "descriptor"
+        elif have != npub:
+            print(f"  [review] {ph}… descriptor names {npub[:16]}…, the page {have[:16]}… "
+                  f"— keeping the page's")
+
+    # Message: whole, where the readers hold only the memo's cut.
+    message = (d.get("message") or "").strip()
+    if message and info.get("fountain_comment_pending"):
+        info["message"] = strip_fountain_trailer(message)
+        info["fountain_comment_pending"] = False
+
+    # Amount: the boost's stated total, where the readers divided our leg.
+    total = d.get("value_msat_total")
+    exact = info.get("divisor") == 1.0 and info.get("amount_method") in _EXACT_PAGE_METHODS
+    if total and not exact and int(total) >= int(info.get("our_msats") or 0):
+        sats = round(int(total) / 1000)
+        if sats > 0:
+            info["total_msats"]   = sats * 1000
+            info["total_sats"]    = sats
+            info["intended_sats"] = sats
+            info["divisor"]       = 1.0
+            info["amount_method"] = DESCRIPTOR_AMOUNT_METHOD
+    return info
+
+
+def _classify_bolt11_boost(tx, desc, payment_hash, settled_at, our_msats, cache):
+    """Entry for every `rss::payment::boost` payment: the payment descriptor
+    first, then the page readers (`_classify_fountain_boost` and the two it
+    dispatches to), then the descriptor laid over their result."""
+    d = read_boost_descriptor(desc, cache)
+    if d and not _descriptor_is_this_payment(d, our_msats):
+        print(f"  [review] {payment_hash[:12]}… descriptor leg {d.get('value_msat')} msat is not "
+              f"this payment's {our_msats} — descriptor ignored")
+        d = None
+    guid = ((d or {}).get("feed_guid") or "").strip().lower()
+    if guid and guid != LB_FEED_GUID.lower():
+        print(f"  [skip] BOLT11 boost {payment_hash[:12]}… descriptor names another feed "
+              f"({d.get('feed_title')!r}, {guid}) — not Local Bitcoiners")
+        record_unrouted(cache, tx, "bolt11", f"payment descriptor names feed {guid}",
+                        feed_meta={"feed_id": d.get("feed_id"), "feed_url": d.get("feed_url"),
+                                   "title": d.get("feed_title"), "guid": guid})
+        return None
+    if guid and cache is not None:
+        cache.setdefault("descriptor_confirmed", set()).add(payment_hash)
+    info = _classify_fountain_boost(tx, desc, payment_hash, settled_at, our_msats, cache)
+    if info is not None and d:
+        apply_boost_descriptor(info, d, cache)
+    return info
+
+
 def _classify_fountain_boost(tx, desc, payment_hash, settled_at, our_msats, cache):
     """Podcasting 2.0 BOLT11 boost (the `rss::payment::boost` LNURL-comment
     convention). Despite the function name, this is the dispatch entry for
@@ -1858,6 +2023,9 @@ def _classify_fountain_boost(tx, desc, payment_hash, settled_at, our_msats, cach
     parsed = parse_description(desc)
     show_level = False
     feed_unverified = False   # feed gate couldn't positively place the episode
+    # The payment's own descriptor already named our feed by guid
+    # (_classify_bolt11_boost): the page checks below have nothing to add.
+    confirmed = payment_hash in (cache or {}).get("descriptor_confirmed", ())
     if parsed:
         episode_url = parsed.get("episode_url")
         episode_id  = parsed.get("episode_id")
@@ -1877,7 +2045,7 @@ def _classify_fountain_boost(tx, desc, payment_hash, settled_at, our_msats, cach
         # branches above and the fountain.fm branch below each gate their own
         # host; without this an unrecognized host was ungated entirely. See
         # KNOWN_BOOST_PAGE_HOSTS for why ABSENT is OTHER here and not 'keep'.
-        if episode_url and not _is_known_boost_page_host(episode_url):
+        if episode_url and not confirmed and not _is_known_boost_page_host(episode_url):
             host = _boost_page_host(episode_url)
             feed = _unknown_host_feed(episode_url, cache)
             if feed == "other":
@@ -1914,7 +2082,7 @@ def _classify_fountain_boost(tx, desc, payment_hash, settled_at, our_msats, cach
                 _lb_ids = {v.get("fountain_id") for v in build_rss_item_index(cache).values()
                            if v.get("fountain_id")}
                 _lb_ids |= {v for v in _ensure_episode_id_map(cache).values() if v}
-                if episode_id not in _lb_ids:
+                if episode_id not in _lb_ids and not confirmed:
                     feed = _fountain_episode_feed(episode_url, cache)
                     if feed == "other":
                         print(f"  [skip] Fountain boost {payment_hash[:12]}… episode "

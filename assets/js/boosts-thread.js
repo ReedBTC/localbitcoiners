@@ -1,9 +1,11 @@
-/* Shared boost-thread read renderer.
+/* Shared boost-wall read renderer.
  *
- * Loads + renders the boost mega-thread (kind-1 root + descendants) for any
- * page that wants to display it: /boosts.html in full, or /ep### filtered to
- * a single episode's boosts. Only the boost notes (direct children of the
- * root) are rendered — replies to those boosts are never shown.
+ * Loads + renders the boost wall for any page that wants to display it:
+ * /boosts.html in full, or /ep### filtered to a single episode's boosts. The
+ * list is the wall file's records (/api/boost-wall): the boost mega-thread's
+ * direct replies, as it was until Reed retired it on 2026-12-05, plus every
+ * boost since then and the boosts that never had a show note (see
+ * fetchThreadFromBoostWall). Replies to boosts are never shown.
  *
  * This module is read-only on purpose. Mutation (reply, like, repost, zap) is
  * page-specific and stays in /boosts.html — it consumes this module's
@@ -26,6 +28,9 @@ import {
   isDonorCard,
   donorEventProblem,
   boostTimeOf,
+  wallRecordKind,
+  cardIdOf,
+  ledgerCardOf,
 } from '/assets/js/boost-record.js'
 import { metaRowOf } from '/assets/js/boost-card-meta.js'
 // The site-wide person-click rule (supporters wall, stats lists, the feeds):
@@ -42,6 +47,7 @@ import {
   KIND_TIME_EVENT,
   fetchCalendarEventsFromRelays,
   renderCalendarCard,
+  anonBoosterName,
 } from '/assets/js/calendar-events.js'
 
 // ── Config ───────────────────────────────────────────────────────────
@@ -141,8 +147,9 @@ export function relaysForAddressableKinds(relays) {
 // relays, so when boost-publisher emits a note that's wrong (e.g. the
 // Castamatic-message-dropping bug fixed in boost_formatter), we leave the
 // bad note on relays but suppress it here and republish a corrected reply
-// to the megathread. Keyed by event id (hex). This is the going-forward
-// mitigation pattern for boost-publisher mistakes.
+// to the megathread. Keyed by the CARD id: the event id (hex) for a note,
+// "ph:<payment_hash>" for a ledger-only card (boost-record.js#cardIdOf). This
+// is the going-forward mitigation pattern for boost-publisher mistakes.
 //   2026-06-17: 4 ChadF / Ep.016 Castamatic boosts published without their
 //   💬 message line; corrected replies republished to the megathread.
 //   2026-07-22: boost note published with the wrong sat total (the leg-retry
@@ -171,7 +178,7 @@ const EXCLUDED_NOTE_IDS = new Set([
   // Castamatic and BoostMeBitch) the publisher booked as LB once a refused
   // payment's feed-page read failed; each pair is the standalone, then the
   // megathread reply. The bots' EXCLUDED_EVENT_IDS (boost_wall.py) drops the
-  // same ids from the wall file; this list also covers the relay fallback.
+  // same ids from the wall file; this list was the relay fallback's half.
   // 0a9bae72… (the first reply) was already hidden above on 2026-07-22.
   '03dd5990edf7d7f06e413828b0236d2478554b4f5f3a0e259316b59fc97ac5af',
   '9b6848c14bb390ce94bb85b10b4a3088d707d38303c3089e8d03a92b2733f45b',
@@ -709,17 +716,6 @@ function primalQuery(op, params, timeoutMs = PRIMAL_TIMEOUT_MS) {
   })
 }
 
-async function fetchThreadFromPrimal(rootId) {
-  const events = await primalQuery('thread_view', { event_id: rootId, limit: 400 })
-  const notes = []
-  const profiles = new Map()
-  for (const ev of events) {
-    if (ev.kind === 1) notes.push(ev)
-    else if (ev.kind === 0) profiles.set(ev.pubkey, parseProfileEvent(ev))
-  }
-  return { notes, profiles }
-}
-
 async function fetchProfilesFromPrimal(pubkeys) {
   if (!pubkeys.length) return new Map()
   try {
@@ -769,9 +765,10 @@ async function fetchEventsFromPrimal(eventIds) {
 // needs to fetch a recipient's lud16 on demand if not cached).
 export { fetchProfilesFromPrimal }
 
-// ── Direct-relay fetch (untrusted source — verify everything) ────────
-// Runs alongside Primal, not just as a fallback: relays are the
-// completeness backstop for the note set (see fetchBoostThread).
+// ── Megathread membership ────────────────────────────────────────────
+// Whether a wall event sits in the retired megathread (an e tag naming the
+// root). Those keep their thread placement through buildThread; anything
+// else on the wall is a card of its own (fetchThreadFromBoostWall).
 function eventReferencesRoot(ev, rootId) {
   if (!Array.isArray(ev?.tags)) return false
   for (const t of ev.tags) {
@@ -780,48 +777,9 @@ function eventReferencesRoot(ev, rootId) {
   return false
 }
 
-// ⚠️ maxWait is load-bearing, not a tuning knob. Left unset, the vendored pool
-// applies its own baseEoseTimeout of 4400ms per relay, and that timer fires a
-// SYNTHETIC eose — subscribeEose then closes the subscription while events are
-// still streaming, so a slow link silently returns a truncated thread rather
-// than an error. Measured from a wired desktop this query takes ~3.8s against
-// that 4400ms default, which is no margin at all for a phone on cellular, and a
-// truncated relay result is now the whole feed rather than a supplement.
-//
-// The cost is honest and worth stating: maxWait also raises the per-relay
-// connection timeout (the pool derives it as maxWait - 1000 once maxWait clears
-// its 3000ms default), so one dead relay now holds the query ~7s instead of
-// ~3s, and fetchBoostThread paints only after Promise.all settles. A spinner
-// for a few seconds longer beats a feed that is quietly missing notes, but the
-// real answer is to paint from the relays as soon as they resolve and repaint
-// when Primal lands; that changes this function's contract and its three
-// callers, so it is deliberately not bundled in here.
-const RELAY_MAX_WAIT_MS = 8000
-
-async function fetchThreadNotesFromRelays(rootId, relays) {
-  const pool = new SimplePool()
-  try {
-    const [root, replies] = await Promise.all([
-      pool.get(relays, { kinds: [1], ids: [rootId] }, { maxWait: RELAY_MAX_WAIT_MS }).catch(() => null),
-      pool.querySync(relays, { kinds: [1], '#e': [rootId], limit: 500 }, { maxWait: RELAY_MAX_WAIT_MS }).catch(() => []),
-    ])
-    const notes = []
-    if (root && root.id === rootId && verifyEvent(root)) notes.push(root)
-    for (const ev of replies) {
-      if (!ev?.id || ev.id === rootId) continue
-      if (!eventReferencesRoot(ev, rootId)) continue
-      if (!verifyEvent(ev)) continue
-      notes.push(ev)
-    }
-    return notes
-  } finally {
-    pool.close(relays)
-  }
-}
-
-// Author profiles normally come from Primal's thread_view response; this
-// only runs when Primal was unreachable, so cards still get display
-// names + avatars instead of bare npubs.
+// Author profiles normally come from the nightly profiles file and Primal
+// (fetchProfilesForDisplay); this only runs when neither answered, so cards
+// still get display names + avatars instead of bare npubs.
 async function fetchProfilesFromRelays(pubkeys, relays) {
   if (!pubkeys.length) return new Map()
   const pool = new SimplePool()
@@ -839,34 +797,43 @@ async function fetchProfilesFromRelays(pubkeys, relays) {
   }
 }
 
-// ── Pre-assembled wall (primary source) ──────────────────────────────
-// /api/boost-wall proxies a file the bots build: every kind-1 in the thread
-// as its raw signed event, plus the payment context that was in hand when the
-// note was published. It replaces a ~5 MB Primal thread_view and four relay
-// sockets with one ~660 KB cached fetch, on all four pages that call
-// fetchBoostThread (boosts.html, index.html, stats.html, /ep###).
+// ── The wall file (the only source) ─────────────────────────────────
+// /api/boost-wall proxies a file the bots build: one record per boost with
+// the payment context (sats, settled time, app, episode, sender) and the
+// notes that exist for it, plus the megathread's root and its other replies.
+// It serves all four pages that call fetchBoostThread (boosts.html,
+// index.html, stats.html, /ep###).
 //
-// Same-origin is NOT a reason to trust it. These are signed events and they
-// stay verified here exactly as the relay path verifies them; the proxy is
-// transport. What we do skip is `eventReferencesRoot` being the only filter —
-// the file is scoped to one thread, so a record that doesn't reference the
-// root is a bug in the writer and is dropped rather than rendered.
+// ⚠️ There is no live fallback any more (2026-12-05). The pages used to
+// rebuild the wall from the relays' megathread when the file failed, but the
+// megathread is retired: that path would have shown a wall that silently
+// stopped at the retirement date, show notes only, which reads as "no new
+// boosts". The proxy now keeps the last good copy and serves it when the VPS
+// does not answer (functions/api/boost-wall.js); a page shows its error
+// message only when even that is missing.
+//
+// Same-origin is NOT a reason to trust it. Every note is a signed event and
+// is verified here; the proxy is transport. What each kind of record must
+// pass is listed at fetchThreadFromBoostWall.
 const BOOST_WALL_URL = '/api/boost-wall'
-const BOOST_WALL_TIMEOUT_MS = 8000
+// ⚠️ Longer than the proxy's own upstream timeouts (FETCH_TIMEOUT_MS +
+// PREVIEW_TIMEOUT_MS in functions/api/boost-wall.js): when the VPS is down
+// the proxy waits those out before it serves the last good copy, and a page
+// that gave up first would show its error instead. It also covers reading
+// the ~2 MB body, which on a slow phone connection takes seconds.
+const BOOST_WALL_TIMEOUT_MS = 15000
 
-// Payment context by SHOW-NOTE event id, populated only when the wall file is
-// the source. The thread's own notes carry no episode identifier — the
-// publisher puts the NIP-73 GUID tags on the standalone twin, not on the
-// boost-board reply, so a GUID-aware client doesn't surface every boost
-// twice — which is why episode/sats/app live in the record and not in the
-// event's tags. Absent for anything the relay fallback supplied, so callers
-// must treat a miss as "unknown", never as zero.
+// Payment context by CARD id (boost-record.js#cardIdOf: the show note's id,
+// else the donor note's, else "ph:<payment_hash>"). The megathread's notes
+// carry no episode identifier, which is why episode/sats/app live in the
+// record and not in the event's tags. Absent for the root and the replies
+// nobody paid for, so callers must treat a miss as "unknown", never as zero.
 //
-// Since lb-v86 the record may also carry the booster's own note
-// (`donorEvent`, verified below). The show note stays the key everywhere —
-// thread position, card cache, excluded ids, the New Member join — and the
-// card swaps the donor note in at render time (displayEventFor). The parsing
-// and the one-card rule live in boost-record.js.
+// Since lb-v86 a show record may also carry the booster's own note
+// (`donorEvent`, verified below); the card swaps it in at render time
+// (displayEventFor). The card id stays the key everywhere: thread position,
+// card cache, excluded ids, the New Member join (through the meta's payment
+// hash). The parsing and the one-card rule live in boost-record.js.
 const boostMetaById = new Map()
 export function getBoostMeta(id) {
   return boostMetaById.get(id) || null
@@ -903,11 +870,33 @@ async function verifyEventsChunked(events, chunkSize = 40) {
   return verified
 }
 
-// Returns null on anything unexpected so the caller falls back to the live
-// path. That deliberately includes a body that doesn't parse: the upstream
-// relay answers a MISSING file with HTTP 200 and 37 bytes of English prose
-// ("Please use a Nostr client to connect."), so a 200 is not on its own
-// evidence that the file exists.
+// Returns null on anything unexpected, and the page shows its error message.
+// That deliberately includes a body that doesn't parse: the upstream relay
+// answers a MISSING file with HTTP 200 and 37 bytes of English prose ("Please
+// use a Nostr client to connect."), so a 200 is not on its own evidence that
+// the file exists.
+//
+// Returns `notes`, the megathread (the root and every event naming it, which
+// buildThread places exactly as before), and `cards`, every other record as
+// its card's event, for fetchBoostThread to list beside the root's replies.
+// The three kinds of record are boost-record.js's; what each must pass here:
+//   show    a megathread event as before, or else a kind-1 signed by the
+//           show key (the standalone a boost gets since the retirement);
+//           a valid signature either way. A donor note riding along that
+//           fails its checks is dropped and the show note renders.
+//   donor   the note signed by the npub the record names, plus the same
+//           checks as a donor note on a show record. There is no show note
+//           to fall back on, so a record that names no sender, or a note
+//           that fails, gets a ledger card instead (the payment is ours);
+//           nothing when it lacks the ledger's fields.
+//   ledger  `ledger_only` with a payment hash, settled time and sats. There
+//           is nothing to verify; the ledger is our own.
+// A record for a payment another card already covers is a duplicate and
+// dropped; a donor record whose note another card already shows gets the
+// ledger card. Only a card that renders, or one hidden on purpose, covers a
+// payment, so every signature is checked first. The megathread's records
+// are taken first, so a payment carried both as a reply and as a standalone
+// keeps its megathread card (and a hidden reply hides that payment).
 async function fetchThreadFromBoostWall(rootId) {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), BOOST_WALL_TIMEOUT_MS)
@@ -917,41 +906,107 @@ async function fetchThreadFromBoostWall(rootId) {
     const records = await resp.json()
     if (!Array.isArray(records) || records.length === 0) return null
 
-    const candidates = []
-    const meta = new Map()
+    const thread = []      // [event, parsed record]: the megathread
+    const standalone = []  // [event, parsed record]: the show key's, outside it
+    const rest = []        // [kind, record, parsed record]: donor and ledger
     for (const rec of records) {
-      const ev = rec?.event
-      if (!ev || typeof ev.id !== 'string' || ev.kind !== 1) continue
-      if (ev.id !== rootId && !eventReferencesRoot(ev, rootId)) continue
-      candidates.push(ev)
-      const m = parseWallRecord(rec)
-      // A donor note is shown as if it came off the booster's own feed, so
-      // it is held to the same bar as the show note (signature, below) plus
-      // one more: the signer must be the sender the payment record names.
-      // Failing either drops the donor note, never the record — the show
-      // note still renders, exactly as before lb-v86.
-      if (m.donorEvent) {
-        const senderHex = m.senderNpub ? npubToHex(m.senderNpub) : null
-        if (donorEventProblem(m, senderHex)) m.donorEvent = null
-      }
-      meta.set(ev.id, m)
+      const kind = wallRecordKind(rec)
+      if (!kind) continue
+      if (kind !== 'show') { rest.push([kind, rec, parseWallRecord(rec)]); continue }
+      const ev = rec.event
+      if (ev.id === rootId || eventReferencesRoot(ev, rootId)) thread.push([ev, parseWallRecord(rec)])
+      else if (String(ev.pubkey || '').toLowerCase() === SHOW_PUBKEY) standalone.push([ev, parseWallRecord(rec)])
     }
 
-    const donorCandidates = []
-    for (const m of meta.values()) if (m.donorEvent) donorCandidates.push(m.donorEvent)
-
-    const [notes, donorNotes] = await Promise.all([
-      verifyEventsChunked(candidates),
-      verifyEventsChunked(donorCandidates),
+    const donorNotes = []
+    for (const [, m] of [...thread, ...standalone]) if (m.donorEvent) donorNotes.push(m.donorEvent)
+    for (const [, , m] of rest) if (m.donorEvent) donorNotes.push(m.donorEvent)
+    const [signed, donorSigned] = await Promise.all([
+      verifyEventsChunked([...thread, ...standalone].map(([ev]) => ev)),
+      verifyEventsChunked(donorNotes),
     ])
-    const donorOk = new Set(donorNotes.map((ev) => ev.id))
-    for (const m of meta.values()) {
-      if (m.donorEvent && !donorOk.has(m.donorEvent.id)) m.donorEvent = null
+    const signedIds = new Set(signed.map((ev) => ev.id))
+    const donorOk = new Set(donorSigned.map((ev) => ev.id))
+    // A donor note is shown as if it came off the booster's own feed, so it
+    // is held to the same bar as the show note (its signature) plus the
+    // record's checks: the signer must be the sender the payment record
+    // names, and a Fountain note must carry the record's comment.
+    const donorPasses = (m, senderHex) =>
+      donorOk.has(m.donorEvent.id) && !donorEventProblem(m, senderHex)
+
+    const meta = new Map()
+    const paidFor = new Set()    // payment hashes a card already covers
+    const donorShown = new Set() // donor note ids a show record shows
+    const take = (id, m) => {
+      meta.set(id, m)
+      if (m.paymentHash) paidFor.add(m.paymentHash.toLowerCase())
+    }
+    // A show record's donor note that fails is dropped, never the record:
+    // the show note still renders, exactly as before lb-v86. A note it
+    // refuses stays free for the donor-only record that owns it.
+    const takeShow = (ev, m) => {
+      if (m.donorEvent) {
+        const senderHex = m.senderNpub ? npubToHex(m.senderNpub) : null
+        if (donorPasses(m, senderHex)) donorShown.add(m.donorEvent.id)
+        else m.donorEvent = null
+      }
+      take(ev.id, m)
+    }
+    const notes = []
+    for (const [ev, m] of thread) {
+      if (!signedIds.has(ev.id)) continue
+      notes.push(ev)
+      takeShow(ev, m)
     }
     // No root means buildThread would return nothing renderable. Treat a
     // rootless file as a failed fetch rather than as an empty wall.
     if (!notes.some((ev) => ev.id === rootId)) return null
-    return { notes, meta }
+
+    const covered = (m) => Boolean(m.paymentHash) && paidFor.has(m.paymentHash.toLowerCase())
+    const showCards = []
+    for (const [ev, m] of standalone) {
+      if (!signedIds.has(ev.id) || meta.has(ev.id) || covered(m)) continue
+      showCards.push(ev)
+      takeShow(ev, m)
+    }
+
+    // Donor and ledger records in three rounds, so a weaker card never takes
+    // a payment from a stronger one: a booster's note that passes, then a
+    // ledger record, then the ledger card of a note the page refused (or
+    // one another card already shows). A hidden card still covers its
+    // payment, so hiding a boost cannot be undone by a second record for it.
+    const donorCards = []
+    const ledgerCards = []
+    const fallback = []
+    for (const [kind, rec, m] of rest) {
+      if (covered(m)) continue
+      const id = cardIdOf(rec)
+      const senderHex = m.senderNpub ? npubToHex(m.senderNpub) : null
+      const free = !meta.has(id) && !donorShown.has(id)
+      if (kind === 'donor' && free && senderHex && donorPasses(m, senderHex)) {
+        donorCards.push(m.donorEvent)
+        take(id, m)
+      } else {
+        fallback.push([kind, rec, m, id, senderHex])
+      }
+    }
+    for (const round of ['ledger', 'donor']) {
+      for (const [kind, rec, m, id, senderHex] of fallback) {
+        if (kind !== round || covered(m)) continue
+        const card = ledgerCardOf(rec, senderHex)
+        if (!card) continue
+        take(card.id, { ...m, donorEvent: null, ledgerOnly: true })
+        // A hidden donor note hides its boost, ledger fallback included.
+        if (!EXCLUDED_NOTE_IDS.has(id)) ledgerCards.push(card)
+      }
+    }
+
+    // The megathread's events meet EXCLUDED_NOTE_IDS in buildThread; these
+    // meet it here, by card id or by the donor note they show.
+    const hidden = (ev) => EXCLUDED_NOTE_IDS.has(ev.id)
+      || EXCLUDED_NOTE_IDS.has(meta.get(ev.id)?.donorEvent?.id)
+    const cards = [...showCards, ...donorCards, ...ledgerCards].filter((ev) => !hidden(ev))
+    return { notes, cards, meta }
   } catch {
     return null
   } finally {
@@ -976,14 +1031,21 @@ async function fetchThreadFromBoostWall(rootId) {
 // otherwise. The NAME is the primary control and the avatar a mouse-only
 // duplicate (aria-hidden, out of the tab order), so a card announces one
 // link, not two to one destination.
+//
+// A ledger card (a boost with no note on Nostr; boost-record.js#ledgerCardOf)
+// is the same card built from the record: the sender's profile when the
+// ledger names an npub, else the name they typed ("A Local Bitcoiner" when
+// blank), the message as the body, the meta row as usual. It has nothing to
+// act on, so no action bar, and its footer says so where the Nostr link sits.
 export function renderNoteCard(ev, { isRoot = false, hideEpisode = false } = {}) {
   const meta = boostMetaById.get(ev.id) || null
   const shown = displayEventOf(ev, meta)
   const donor = isDonorCard(meta)
-  const profile = profileCache.get(shown.pubkey)
+  const ledger = ev.ledgerOnly === true
+  const profile = shown.pubkey ? profileCache.get(shown.pubkey) : null
   const card = document.createElement('article')
-  card.className = 'note-card' + (isRoot ? ' is-root' : '') + (donor ? ' is-donor' : '')
-  card.dataset.noteSource = donor ? 'donor' : 'show'
+  card.className = 'note-card' + (isRoot ? ' is-root' : '') + (donor ? ' is-donor' : '') + (ledger ? ' is-ledger' : '')
+  card.dataset.noteSource = ledger ? 'ledger' : donor ? 'donor' : 'show'
 
   const authorRow = document.createElement('div')
   authorRow.className = 'note-author'
@@ -994,8 +1056,9 @@ export function renderNoteCard(ev, { isRoot = false, hideEpisode = false } = {})
   img.referrerPolicy = 'no-referrer'
   img.onerror = () => { img.onerror = null; img.src = avatarFallback(shown.pubkey) }
 
-  const label = profile?.name || (shown.pubkey.slice(0, 8) + '…')
-  const person = String(shown.pubkey || '').toLowerCase() !== SHOW_PUBKEY
+  const label = profile?.name
+    || (shown.pubkey ? shown.pubkey.slice(0, 8) + '…' : anonBoosterName(meta?.senderName))
+  const person = Boolean(shown.pubkey) && shown.pubkey.toLowerCase() !== SHOW_PUBKEY
   let npub = ''
   if (person) { try { npub = nip19.npubEncode(shown.pubkey) } catch { npub = '' } }
 
@@ -1109,8 +1172,16 @@ export function renderNoteCard(ev, { isRoot = false, hideEpisode = false } = {})
   const footer = document.createElement('div')
   footer.className = 'note-footer'
   let nevent = ''
-  try { nevent = nip19.neventEncode({ id: shown.id, author: shown.pubkey }) } catch {}
-  if (nevent) {
+  if (!ledger) {
+    try { nevent = nip19.neventEncode({ id: shown.id, author: shown.pubkey }) } catch {}
+  }
+  if (ledger) {
+    const off = document.createElement('span')
+    off.className = 'note-offline'
+    off.textContent = 'Not on Nostr'
+    off.title = 'This boost has no note on Nostr; the card comes from the show’s payment records.'
+    footer.appendChild(off)
+  } else if (nevent) {
     const link = document.createElement('a')
     link.href = `https://njump.me/${nevent}`
     link.textContent = 'View on Nostr →'
@@ -1123,8 +1194,9 @@ export function renderNoteCard(ev, { isRoot = false, hideEpisode = false } = {})
   // Per-card actions (Reply/Like/Repost/Zap) injected by the host page,
   // acting on the note the card shows: a reply or a zap on a donor card
   // goes to the booster, not to the bot's reply about them.
-  // Skipped on the root card and skipped entirely on read-only pages.
-  if (!isRoot && typeof actionsBuilder === 'function') {
+  // Skipped on the root card, on a ledger card (no note to act on) and
+  // entirely on read-only pages.
+  if (!isRoot && !ledger && typeof actionsBuilder === 'function') {
     const bar = actionsBuilder(shown, card)
     if (bar) card.appendChild(bar)
   }
@@ -1210,57 +1282,54 @@ export async function fetchBoostThread({ rootNevent = ROOT_NEVENT, onPartial = n
   // dead upstream costs the links, never the feed.
   const boosterIndexReady = obReady().catch(() => {})
 
-  // ── Primary: the pre-assembled wall ────────────────────────────────
-  // One cached same-origin fetch replaces both live sources below. When it
-  // answers we skip them entirely rather than unioning, because the file is
-  // rebuilt daily from a relay scan of the whole thread and appended to per
-  // boost, so it already contains what the union would find — including the
-  // root, the corrections published by hand, and the replies from other
-  // pubkeys that the publisher never wrote.
+  // ── The wall ───────────────────────────────────────────────────────
+  // One cached same-origin fetch. The file is rebuilt daily and appended to
+  // per boost, so it holds every boost the bots know of, including the
+  // megathread's root, the corrections published by hand and the replies
+  // from other pubkeys the publisher never wrote.
   //
   // The honest cost is staleness. A note reaches the file when the publisher
   // next runs and reaches the browser after the proxy's 300s cache, so a brand
-  // new boost can be ~5 minutes later here than it would have been off the
-  // relays. The publisher's own cadence already meant a boost was not instant,
-  // so this widens an existing window rather than opening a new one; if it ever
-  // needs to be tighter, a post-boost relay top-up belongs at the call sites
-  // that know a boost just settled, not in this function.
+  // new boost can be ~5 minutes late here. The publisher's own cadence already
+  // meant a boost was not instant; if it ever needs to be tighter, a post-boost
+  // top-up belongs at the call sites that know a boost just settled, not in
+  // this function.
   const wall = await fetchThreadFromBoostWall(rootId)
-
-  let notes, profiles
   boostMetaById.clear()
-
-  if (wall) {
-    notes = wall.notes
-    for (const [id, m] of wall.meta) boostMetaById.set(id, m)
-    // The file carries no kind-0. The authors are the show bot, a couple of
-    // others, and since lb-v86 every booster whose own note is shown; the
-    // nightly profiles.json covers the boosters, so this is still one cached
-    // batch, and the profiles.size === 0 relay fallback below still covers
-    // it if Primal is unreachable.
-    profiles = await fetchProfilesForDisplay([
-      ...new Set(notes.map((n) => displayEventFor(n).pubkey)),
-    ]).catch(() => new Map())
-  } else {
-    ;({ notes, profiles } = await fetchThreadFromLiveSources(rootId, relays))
+  if (!wall) {
+    return { rootEvent: null, childrenOf: new Map(), error: 'wall-unavailable' }
   }
+  for (const [id, m] of wall.meta) boostMetaById.set(id, m)
 
-  const { root, childrenOf } = buildThread(rootId, notes)
+  const { root, childrenOf } = buildThread(rootId, wall.notes)
   if (!root) {
     return { rootEvent: null, childrenOf: new Map(), error: 'no-root' }
   }
 
-  // If Primal was unreachable we have notes but no author profiles — back-fill
-  // them from relays so cards aren't all bare npubs.
-  if (notes.length && profiles.size === 0) {
-    profiles = await fetchProfilesFromRelays(
-      [...new Set(notes.map((n) => displayEventFor(n).pubkey))],
-      relays,
-    ).catch(() => new Map())
+  // The boosts outside the megathread join its direct replies, so every page
+  // keeps reading one list: childrenOf.get(root.id). Newest first by settled
+  // time, as the pages sort it themselves.
+  if (wall.cards.length) {
+    const list = (childrenOf.get(rootId) || []).concat(wall.cards)
+    list.sort((a, b) => boostTimeOf(b, boostMetaById.get(b.id)) - boostTimeOf(a, boostMetaById.get(a.id)))
+    childrenOf.set(rootId, list)
+  }
+  const notes = [...wall.notes, ...wall.cards]
+
+  // The file carries no kind-0. The authors are the show bot, a couple of
+  // others and every booster whose own note is shown or whose npub a ledger
+  // card names; the nightly profiles.json covers the boosters, so this is one
+  // cached batch, with the relays as the backstop when neither it nor Primal
+  // answers. A ledger card without an npub has no pubkey to look up.
+  const pubkeys = [...new Set(notes.map((n) => displayEventFor(n).pubkey).filter(Boolean))]
+  let profiles = await fetchProfilesForDisplay(pubkeys).catch(() => new Map())
+  if (pubkeys.length && profiles.size === 0) {
+    profiles = await fetchProfilesFromRelays(pubkeys, relays).catch(() => new Map())
   }
 
   for (const [pk, p] of profiles) setCachedProfile(pk, p)
   for (const ev of notes) {
+    if (ev.ledgerOnly) continue   // not a Nostr event; nothing can quote it
     embedCache.set(ev.id, ev)
     const shown = displayEventFor(ev)
     if (shown !== ev) embedCache.set(shown.id, shown)
@@ -1285,46 +1354,6 @@ export async function fetchBoostThread({ rootNevent = ROOT_NEVENT, onPartial = n
   }
 
   return finishBoostThread({ root, childrenOf, notes, hintRelays })
-}
-
-// ── Fallback: the live path ──────────────────────────────────────────
-// Unchanged from before the wall file existed, and still the whole path
-// whenever /api/boost-wall is unreachable, stale-empty, or rootless.
-async function fetchThreadFromLiveSources(rootId, relays) {
-  // Fetch from Primal and the relays in parallel, then union the note
-  // sets by id.
-  //
-  // ⚠️ The relays are the PRIMARY source and Primal is the supplement, which
-  // is the reverse of how this read until 2026-08-12. Primal's thread_view is
-  // one 4.8 MB response carrying ~1,900 events of which we keep the kind 1 and
-  // kind 0 — about 11% — and it delivers the notes at the very END of that
-  // stream, so a connection that misses PRIMAL_TIMEOUT_MS loses nearly all of
-  // them at once rather than a proportional slice. On a phone that is routine,
-  // and it is why a listener on mobile saw a feed 50 boosts short of the same
-  // page on desktop while every refresh returned a different subset.
-  //
-  // STATIC_RELAYS now covers 399 of 399 known boosts on its own (see the table
-  // at the top of this file), so a slow or dropped Primal response costs speed
-  // and some profile hydration, not notes. Keep the union: Primal still fills
-  // kind-0 for authors the relays don't carry, and it is the faster of the two
-  // when it lands. Note the onclose handler in primalQuery resolves with a
-  // partial event list rather than rejecting, which is safe only because the
-  // relay side no longer depends on it.
-  const [primal, relayNotes] = await Promise.all([
-    fetchThreadFromPrimal(rootId).catch((e) => {
-      console.warn('[boosts-thread] Primal fetch failed', e)
-      return { notes: [], profiles: new Map() }
-    }),
-    fetchThreadNotesFromRelays(rootId, relays).catch((e) => {
-      console.warn('[boosts-thread] relay fetch failed', e)
-      return []
-    }),
-  ])
-
-  const notesById = new Map()
-  for (const ev of relayNotes) if (ev?.id) notesById.set(ev.id, ev)
-  for (const ev of primal.notes) if (ev?.id) notesById.set(ev.id, ev)
-  return { notes: [...notesById.values()], profiles: primal.profiles }
 }
 
 // ── Cross-reference resolution ───────────────────────────────────────

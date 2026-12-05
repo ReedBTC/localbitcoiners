@@ -488,7 +488,7 @@
       color: var(--muted);
     }
 
-    /* ── Pre-Nostr boost mini-cards (mirrors episode.css) ── */
+    /* ── Supporter mini-cards (mirrors episode.css) ── */
     .ep-supporter-list {
       list-style: none; margin: 0; padding: 0;
       display: flex; flex-direction: column; gap: 0.6rem;
@@ -526,24 +526,13 @@
       background: var(--cream); border: 1px solid var(--border);
       border-radius: 999px; padding: 0.15rem 0.55rem; white-space: nowrap;
     }
-    .ep-supporter-msg {
-      margin-top: 0.55rem; font-size: 0.98rem; line-height: 1.6;
-      color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;
-    }
-    .stats-prenostr-ep {
-      font-size: 0.72rem; font-weight: 700; letter-spacing: 0.03em;
-      text-transform: uppercase; color: var(--white);
-      background: var(--green-d); border-radius: 999px;
-      padding: 0.15rem 0.55rem; white-space: nowrap;
-    }
 
     /* Biggest Boosts feed — note cards come from boosts-thread.css;
        just space the top-level boost entries apart. */
     .stats-boost-feed .note-list > li + li { margin-top: 0.6rem; }
 
     /* Streamers shoutout + Top Zappers: collapse per-row cards into one
-       compact list inside the outer canvas card. Scoped so the
-       Pre-Nostr section keeps its individual mini-cards. */
+       compact list inside the outer canvas card. */
     [data-stats-streamers] .ep-supporter-list,
     [data-stats-zappers]   .ep-supporter-list { gap: 0; }
     [data-stats-streamers] .ep-supporter-row,
@@ -823,25 +812,13 @@
 
 <!-- ══════════════════════════════ BIGGEST BOOSTS ══════════════════════════════ -->
 <section class="section-wide stats-boost-feed">
-  <h2 class="stats-chart-heading">Biggest Boosts - Notes</h2>
+  <h2 class="stats-chart-heading">Biggest Boosts</h2>
   <p class="stats-chart-sub" data-boosts-sub>The 5 biggest boosts of the last 33 days</p>
   <div class="stats-dist-head pcast-controls" data-boosts-controls></div>
   <div data-stats-boosts>
     <div class="stats-loading">
       <div class="loading-spinner"></div><br />
-      Loading boosts from Nostr…
-    </div>
-  </div>
-</section>
-
-<!-- ══════════════════════════════ BIGGEST PRE-NOSTR BOOSTS ══════════════════════════════ -->
-<section class="section-wide">
-  <h2 class="stats-chart-heading">Biggest Pre-Nostr Boosts</h2>
-  <p class="stats-chart-sub">Every 10,000+ sat Boost from before the Nostr Boost Bot Existed, largest first</p>
-  <div data-stats-prenostr>
-    <div class="stats-loading">
-      <div class="loading-spinner"></div><br />
-      Loading pre-Nostr boosts…
+      Loading boosts…
     </div>
   </div>
 </section>

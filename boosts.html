@@ -376,13 +376,11 @@
 <section class="section-wide">
   <div id="boosts-loading">
     <div class="loading-spinner"></div><br />
-    Loading boosts from Nostr…
+    Loading boosts…
   </div>
 
   <div id="boosts-error">
-    <p>Couldn't load boosts right now. View the thread directly on
-      <a id="njump-link" href="https://njump.me/" target="_blank" rel="noopener noreferrer">njump.me →</a>
-    </p>
+    <p>Couldn't load boosts right now. Try again in a few minutes.</p>
   </div>
 
   <div id="boosts-content"></div>
@@ -467,7 +465,6 @@
   // This page just fetches the thread once, hands state + repaint to
   // boost-actions, and renders the boost list (replies are not shown).
   import {
-    ROOT_NEVENT,
     fetchBoostThread,
     renderChildCards,
     getBoostMeta,
@@ -522,10 +519,8 @@
   // ── Main load ──────────────────────────────────────────────────────
   const $loading = document.getElementById('boosts-loading')
   const $error   = document.getElementById('boosts-error')
-  const $njump   = document.getElementById('njump-link')
   const $content = document.getElementById('boosts-content')
 
-  $njump.href = `https://njump.me/${ROOT_NEVENT}`
 
   function showError() {
     $loading.style.display = 'none'
@@ -555,7 +550,7 @@
       empty.className = 'replies-empty'
       empty.textContent = all.length
         ? `No boosts in the ${rangeWindow(view.range)}.`
-        : 'No boosts yet — be the first to reply on Nostr.'
+        : 'No boosts yet. Be the first to boost the show.'
       $content.appendChild(empty)
     } else {
       // renderChildCards reads its list from a Map, so hand it the
@@ -610,8 +605,8 @@
       if (fb) rerenderBoosts()
     })
 
-    // fetchBoostThread owns the cached-wall fetch, the live fallback, the
-    // mention/quote/calendar resolution, and cache seeding.
+    // fetchBoostThread owns the wall fetch, the mention/quote/calendar
+    // resolution, and cache seeding.
     //
     // onPartial fires once the whole thread is built and profiles are
     // hydrated, which is ~1.3s ahead of the resolution of quoted notes and
