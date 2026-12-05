@@ -314,14 +314,20 @@ ok('the ledger message: line breaks restored, the no-comment sentinel empty, the
 })
 
 console.log('the page outwaits the proxy')
-ok('BOOST_WALL_TIMEOUT_MS > FETCH_TIMEOUT_MS + PREVIEW_TIMEOUT_MS', () => {
+ok('BOOST_WALL_TIMEOUT_MS outlasts FETCH_TIMEOUT_MS + PREVIEW_TIMEOUT_MS by 2 s or more', () => {
   // The proxy's last good copy is for a VPS that hangs; a page that gives up
-  // before the proxy does shows its error while the copy is on its way.
+  // before the proxy does shows its error while the copy is on its way. The
+  // constants are read from source (boosts-thread.js imports from absolute
+  // site paths and cannot load in Node): a product of integer literals, with
+  // `_` separators, a trailing comment and CRLF allowed; anything else fails
+  // as "not found", never as a pass.
   const read = (path, name) => {
     const src = readFileSync(new URL('../' + path, import.meta.url), 'utf8')
-    const m = src.match(new RegExp('const ' + name + ' = ([\\d_]+);?\\n'))
+    const m = src.match(new RegExp('^\\s*(?:export\\s+)?const\\s+' + name + '\\s*=\\s*([\\d_\\s*]+?)\\s*;?\\s*(?://.*)?\\r?$', 'm'))
     assert.ok(m, name + ' not found in ' + path)
-    return Number(m[1].replace(/_/g, ''))
+    const factors = m[1].split('*').map((f) => f.trim().replace(/_/g, ''))
+    assert.ok(factors.every((f) => /^\d+$/.test(f)), name + ' is not a product of integers: ' + m[1])
+    return factors.reduce((a, f) => a * Number(f), 1)
   }
   const page = read('assets/js/boosts-thread.js', 'BOOST_WALL_TIMEOUT_MS')
   const upstream = read('functions/api/boost-wall.js', 'FETCH_TIMEOUT_MS')
