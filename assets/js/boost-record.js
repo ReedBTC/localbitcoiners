@@ -19,7 +19,7 @@
  * wherever it can. A Fountain donor note is just the comment: no sats, no app,
  * no episode anywhere in its text or tags beyond the NIP-73 guid. The text
  * regexes survive only as fallbacks for records without meta (the thread root,
- * Reed's hand-published corrections, third-party replies, the relay fallback).
+ * Reed's hand-published corrections, third-party replies).
  */
 
 // ── Record parsing ──────────────────────────────────────────────────
@@ -52,12 +52,93 @@ export function parseWallRecord(rec) {
     donorNoteId:  rec.donor_note_id || null,
     donorMatch:   rec.donor_match   || null,
     donorEvent:   donor && typeof donor.id === 'string' && donor.kind === 1 ? donor : null,
+    ledgerOnly:   rec.ledger_only === true,
+  }
+}
+
+// ── The three kinds of record (boost-wall-records, 2026-12-05) ──────
+// Reed retired the megathread for new boosts ("the megathread was only for
+// us"): a card is the booster's own note wherever one exists, and the boosts
+// that never had a note anywhere get a card from the ledger. So a record is
+// one of three kinds, and the card's id follows from which:
+//
+//   'show'   `event` present: the show's kind-1 for the boost. Every record
+//            before the change is a megathread reply; new ones are the
+//            show's standalone (or the site-signed note of a website boost).
+//            `donor_event` may ride along as before. Card id = event.id.
+//   'donor'  no `event`, `donor_event` present: the booster's own note and
+//            nothing of ours. Card id = donor_event.id.
+//   'ledger' neither, and `ledger_only: true`: a boost with no note on
+//            Nostr at all (most predate the boost bot), drawn from the
+//            ledger's own fields. Card id = "ph:" + payment_hash.
+//
+// Anything else is not a card. The ids are what the card cache,
+// getBoostMeta and EXCLUDED_NOTE_IDS key on, so a ledger card is hidden by
+// its "ph:<payment_hash>".
+export const LEDGER_CARD_PREFIX = 'ph:'
+
+const HEX64_RE = /^[0-9a-f]{64}$/i
+
+export function wallRecordKind(rec) {
+  if (!rec || typeof rec !== 'object') return null
+  const ev = rec.event
+  if (ev && typeof ev === 'object') return typeof ev.id === 'string' && ev.kind === 1 ? 'show' : null
+  const donor = rec.donor_event
+  if (donor && typeof donor === 'object') {
+    return typeof donor.id === 'string' && donor.kind === 1 ? 'donor' : null
+  }
+  if (rec.ledger_only !== true) return null
+  if (typeof rec.payment_hash !== 'string' || !rec.payment_hash) return null
+  if (!Number.isFinite(rec.sats) || rec.sats <= 0) return null
+  if (!Number.isFinite(Date.parse(rec.settled_at || ''))) return null
+  return 'ledger'
+}
+
+export function cardIdOf(rec) {
+  switch (wallRecordKind(rec)) {
+    case 'show':   return rec.event.id
+    case 'donor':  return rec.donor_event.id
+    case 'ledger': return LEDGER_CARD_PREFIX + rec.payment_hash.toLowerCase()
+    default:       return null
+  }
+}
+
+export function isLedgerCard(meta) {
+  return Boolean(meta?.ledgerOnly)
+}
+
+// The ledger's message as a card body: the literal backslash-n pairs the
+// ledger keeps become line breaks, the no-comment sentinel is nothing, and
+// Fountain's zap-receipt trailer comes off as it does on a donor note.
+export function ledgerMessageText(message) {
+  let t = typeof message === 'string' ? message : ''
+  if (t.trim() === NO_COMMENT) return ''
+  t = t.replace(/\\n/g, '\n')
+  return stripFountainTrailer(t).trim()
+}
+
+// The stand-in event a ledger card renders from. It is NOT a Nostr event:
+// no signature, an id that is not a hash, and nothing may act on it (the card
+// has no action bar and no Nostr link). `pubkey` is the sender's when the
+// ledger names an npub (decoded by the caller, which owns nostr-tools), so
+// the author row resolves their profile like any other card; '' otherwise,
+// and the card prints the typed name.
+export function ledgerCardOf(rec, senderPubkeyHex) {
+  if (wallRecordKind(rec) !== 'ledger') return null
+  return {
+    id: cardIdOf(rec),
+    kind: 1,
+    pubkey: HEX64_RE.test(senderPubkeyHex || '') ? senderPubkeyHex.toLowerCase() : '',
+    created_at: Math.floor(Date.parse(rec.settled_at) / 1000),
+    content: ledgerMessageText(rec.message),
+    tags: [],
+    ledgerOnly: true,
   }
 }
 
 // ── Which note the card shows ───────────────────────────────────────
 // The one rule. `showEvent` is the record's `event`; `meta` its parsed
-// record (null for anything the relay fallback supplied).
+// record (null for the root and the replies nobody paid for).
 export function displayEventOf(showEvent, meta) {
   return meta?.donorEvent || showEvent
 }

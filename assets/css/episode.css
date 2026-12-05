@@ -584,7 +584,7 @@ img { display: block; max-width: 100%; }
   margin-top: 0.4rem;
 }
 
-/* ── Supporter listings (Streams + Pre-Nostr Boosts) ──────────────
+/* ── Supporter listing (Streams) ──────────────────────────────────
    Shared mini-card styling for the two ep-sats.js sections hydrated
    from /data/sats.json. Both ship hidden and are revealed only when
    the episode has the relevant rows. */
@@ -671,14 +671,6 @@ img { display: block; max-width: 100%; }
   border-radius: 999px;
   padding: 0.15rem 0.55rem;
   white-space: nowrap;
-}
-.ep-supporter-msg {
-  margin-top: 0.55rem;
-  font-size: 0.98rem;
-  line-height: 1.6;
-  color: var(--text);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 /* ── Back link + footer ───────────────────────────────────────── */

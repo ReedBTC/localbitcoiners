@@ -16,12 +16,16 @@
  *      the record names, is refused.
  *   5. The meta strip prints sats · app · episode, and nothing on a record
  *      without sats.
+ *   6. A record is one of three kinds (show note, booster's note only,
+ *      ledger only) and its card id follows from the kind; a ledger card's
+ *      body is the ledger's message, cleaned.
  */
 import assert from 'node:assert/strict'
 import {
   parseWallRecord, displayEventOf, isDonorCard, boostSatsOf, boostTimeOf,
   episodeNumMatches, metaStripParts, stripFountainTrailer, neventKind,
   displayContentOf, donorEventProblem, normalizeComment, fountainCommentMatches,
+  wallRecordKind, cardIdOf, ledgerCardOf, ledgerMessageText, isLedgerCard, LEDGER_CARD_PREFIX,
 } from '../assets/js/boost-record.js'
 
 let passed = 0
@@ -212,6 +216,68 @@ ok('show-level boost says so; no app is skipped', () => {
 ok('no sats, no strip', () => {
   const rec = record(); delete rec.sats
   assert.deepEqual(metaStripParts(parseWallRecord(rec)), []); assert.deepEqual(metaStripParts(null), [])
+})
+
+console.log('three kinds of record')
+const PH = 'd'.repeat(64)
+const ledgerRecord = (over = {}) => {
+  const rec = record({ payment_hash: PH, ledger_only: true, message: 'First boost!\\nGreat show', ...over })
+  delete rec.event
+  return rec
+}
+ok('a record with `event` is a show record, keyed by the event', () => {
+  assert.equal(wallRecordKind(record()), 'show')
+  assert.equal(cardIdOf(record({ donor_event: donorEvent() })), 'a'.repeat(64))
+})
+ok('no `event` and a donor_event: the booster’s note, keyed by it', () => {
+  const rec = record({ donor_event: donorEvent() }); delete rec.event
+  assert.equal(wallRecordKind(rec), 'donor')
+  assert.equal(cardIdOf(rec), 'b'.repeat(64))
+  assert.equal(displayEventOf(rec.donor_event, parseWallRecord(rec)).id, 'b'.repeat(64))
+})
+ok('neither note and ledger_only: a ledger card keyed "ph:" + payment hash', () => {
+  assert.equal(wallRecordKind(ledgerRecord()), 'ledger')
+  assert.equal(cardIdOf(ledgerRecord()), LEDGER_CARD_PREFIX + PH)
+  assert.equal(cardIdOf(ledgerRecord({ payment_hash: PH.toUpperCase() })), LEDGER_CARD_PREFIX + PH)
+  assert.equal(isLedgerCard(parseWallRecord(ledgerRecord())), true)
+  assert.equal(isLedgerCard(parseWallRecord(record())), false)
+})
+ok('a record is never a ledger card by absence alone, nor without a hash, a time or sats', () => {
+  assert.equal(wallRecordKind(ledgerRecord({ ledger_only: false })), null)
+  assert.equal(wallRecordKind(ledgerRecord({ ledger_only: 'true' })), null)
+  assert.equal(wallRecordKind(ledgerRecord({ payment_hash: '' })), null)
+  assert.equal(wallRecordKind(ledgerRecord({ settled_at: 'soon' })), null)
+  assert.equal(wallRecordKind(ledgerRecord({ sats: 0 })), null)
+  assert.equal(cardIdOf(ledgerRecord({ sats: 0 })), null)
+  assert.equal(wallRecordKind(record({ event: { id: 'a'.repeat(64), kind: 7 } })), null)
+  assert.equal(wallRecordKind(null), null)
+})
+ok('a ledger card is the record’s message, settled time and sender', () => {
+  const card = ledgerCardOf(ledgerRecord(), SENDER_HEX.toUpperCase())
+  assert.equal(card.id, LEDGER_CARD_PREFIX + PH)
+  assert.equal(card.pubkey, SENDER_HEX)
+  assert.equal(card.content, 'First boost!\nGreat show')
+  assert.equal(card.created_at, Date.parse('2026-10-16T09:42:51Z') / 1000)
+  assert.equal(card.ledgerOnly, true)
+  assert.deepEqual(card.tags, [])
+  assert.equal(ledgerCardOf(ledgerRecord(), null).pubkey, '')
+  assert.equal(ledgerCardOf(ledgerRecord(), 'not-hex').pubkey, '')
+  assert.equal(ledgerCardOf(record(), SENDER_HEX), null)
+})
+ok('a ledger card is timed and summed off the record like any other card', () => {
+  const rec = ledgerRecord({ sats: 5000 })
+  const card = ledgerCardOf(rec, SENDER_HEX), m = parseWallRecord(rec)
+  assert.equal(boostSatsOf(card, m), 5000)
+  assert.equal(boostTimeOf(card, m), Date.parse('2026-10-16T09:42:51Z') / 1000)
+  assert.equal(episodeNumMatches(card, m, 32), true)
+  assert.equal(displayContentOf(card, m), 'First boost!\nGreat show')
+})
+ok('the ledger message: line breaks restored, the no-comment sentinel empty, the zap trailer gone', () => {
+  assert.equal(ledgerMessageText('one\\ntwo'), 'one\ntwo')
+  assert.equal(ledgerMessageText('*no comment with boost*'), '')
+  assert.equal(ledgerMessageText('Bullish\\n\\nhttps://fountain.fm/episode/VR6Q\\n\\nnostr:' + ZAP_NEVENT), 'Bullish')
+  assert.equal(ledgerMessageText('see nostr:' + NOTE_NEVENT), 'see nostr:' + NOTE_NEVENT)
+  assert.equal(ledgerMessageText(null), '')
 })
 
 console.log(`\n${passed} passed${process.exitCode ? ', with failures' : ''}`)

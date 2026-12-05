@@ -81,9 +81,9 @@ function repaint(rootEvent, childrenOf, epNum, statusEl, listEl) {
   // string; episodeNumMatches normalises it). The card may show the
   // booster's own note, which names no episode, so the 🎙️-line regex that
   // used to do this is now only the fallback for events without a record
-  // (relay fallback, hand-published corrections). Anchors are direct
-  // replies under the root; replies to those boosts are intentionally
-  // not rendered.
+  // (hand-published corrections). Anchors are the wall's cards, listed
+  // under the root by fetchBoostThread; replies to those boosts are
+  // intentionally not rendered.
   const directReplies = childrenOf.get(rootEvent.id) || []
   const anchors = directReplies.filter((ev) => episodeNumMatches(ev, getBoostMeta(ev.id), epNum))
 

@@ -1,10 +1,12 @@
-/* Boost mega-thread, pre-assembled.
+/* The boost wall, pre-assembled.
  *
- * Serves data/boost_wall.json off the VPS: every kind-1 event in the boost
- * thread as its raw signed event, so boosts.html / index.html / stats.html /
- * every /ep### page can render the wall from one cached JSON fetch instead of
- * a ~5 MB Primal thread_view plus four relay sockets per page load. Written by
- * bots/boost-publisher (live, per boost) and rebuilt by build_boost_wall.py.
+ * Serves data/boost_wall.json off the VPS: one record per boost (the show's
+ * note, the booster's own, or neither for a boost with no note on Nostr) with
+ * its payment context, plus the retired megathread's root, so boosts.html /
+ * index.html / stats.html / every /ep### page render the wall from one cached
+ * JSON fetch. It is the only source of the boost list (see the last good copy
+ * below). Written by bots/boost-publisher (live, per boost) and rebuilt by
+ * build_boost_wall.py.
  *
  * The events are signed, so keep verifying them client-side — this proxy is a
  * transport, not a source of trust. Unrelated to community-boosts.js, which
@@ -36,13 +38,6 @@ function looksLikeJsonArray(text) {
   return typeof text === "string" && text.trimStart().startsWith("[");
 }
 
-function badUpstream(corsHeaders) {
-  return new Response("Boost wall upstream did not return JSON", {
-    status: 502,
-    headers: corsHeaders,
-  });
-}
-
 function pickCorsOrigin(originHeader) {
   if (typeof originHeader === "string" && ALLOWED_ORIGINS.has(originHeader)) {
     return originHeader;
@@ -50,10 +45,128 @@ function pickCorsOrigin(originHeader) {
   return "https://localbitcoiners.com";
 }
 
+// ⚠️ The last good copy (2026-12-05). Since the megathread was retired the
+// pages have no live fallback: the wall file is the only place the boost list
+// exists, so an upstream failure would otherwise blank the wall on four pages.
+// Every good answer is also written to the Cache API under a key of our own
+// with a 30-day life, and a failed upstream serves that copy instead (marked
+// `X-Boost-Wall: stale`, cached by the browser for a minute only). The Cache
+// API is per data centre and is not durable storage (a data centre that has
+// not served the wall since its copy was evicted has none); it covers a VPS
+// outage of hours or days, which is the case that matters. With no copy, a
+// failure still answers 502 as before.
+const LAST_GOOD_KEY = "https://localbitcoiners.com/__boost-wall-last-good";
+const LAST_GOOD_TTL_S = 30 * 24 * 3600;
+
+function jsonResponse(body, corsHeaders, extra = {}) {
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...corsHeaders,
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
+      ...extra,
+    },
+  });
+}
+
+async function readLastGood() {
+  try {
+    const hit = await caches.default.match(LAST_GOOD_KEY);
+    if (!hit) return null;
+    const text = await hit.text();
+    return looksLikeJsonArray(text) ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastGood(context, text) {
+  try {
+    const put = caches.default.put(
+      LAST_GOOD_KEY,
+      new Response(text, {
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": `public, max-age=${LAST_GOOD_TTL_S}`,
+        },
+      }),
+    ).catch(() => {});
+    if (typeof context.waitUntil === "function") context.waitUntil(put);
+  } catch {}
+}
+
+// The upstream read: { json } on a good file, { error } otherwise.
+async function fetchUpstream() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const resp = await fetch(BOOST_WALL_URL, {
+      headers: { "User-Agent": "LocalBitcoiners-BoostWall-Proxy/1.0" },
+      cf: { cacheTtl: 300, cacheEverything: true },
+      signal: ctrl.signal,
+    });
+    if (!resp.ok) return { error: "Boost wall upstream returned an error" };
+    // ⚠️ resp.ok is NOT evidence the file exists. The upstream is a relay host,
+    // and Caddy answers a path it doesn't serve with HTTP 200 and a 37-byte
+    // body: "Please use a Nostr client to connect." Passing that through would
+    // hand the page a 200 with Content-Type: application/json containing
+    // English prose, and the wall would silently render empty. Verified
+    // against this exact URL before the bots started writing the file.
+    // `looksLikeJsonArray` is the guard; it is a shape check, not a full
+    // parse, since parsing the file in the Function just to re-serialize it
+    // would be wasted work.
+
+    // Cheap pre-flight check on Content-Length. The streamed read below is
+    // the real guard — a hostile/misbehaving upstream can omit or lie about
+    // this header.
+    const tooBig = { error: "Upstream boost-wall file exceeded size limit" };
+    const cl = parseInt(resp.headers.get("content-length") || "", 10);
+    if (Number.isFinite(cl) && cl > RESPONSE_MAX_BYTES) return tooBig;
+
+    // Stream the body, aborting once cumulative bytes exceed the cap.
+    // resp.text() would buffer the whole thing into memory before we can
+    // check size.
+    const reader = resp.body?.getReader?.();
+    let json;
+    if (!reader) {
+      // Older runtime — fall back to text() with a length check.
+      json = await resp.text();
+      if (json.length > RESPONSE_MAX_BYTES) return tooBig;
+    } else {
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > RESPONSE_MAX_BYTES) {
+          try { ctrl.abort(); } catch {}
+          try { reader.cancel(); } catch {}
+          return tooBig;
+        }
+        chunks.push(value);
+      }
+      const buf = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) { buf.set(c, off); off += c.byteLength; }
+      json = new TextDecoder("utf-8").decode(buf);
+    }
+    if (!looksLikeJsonArray(json)) return { error: "Boost wall upstream did not return JSON" };
+    return { json };
+  } catch (err) {
+    return {
+      error: err?.name === "AbortError" ? "Boost wall upstream timed out" : "Failed to fetch the boost wall",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function onRequest(context) {
   const origin = context.request.headers.get("Origin") || "";
   const corsOrigin = pickCorsOrigin(origin);
-
   const corsHeaders = {
     "Access-Control-Allow-Origin": corsOrigin,
     "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -65,106 +178,17 @@ export async function onRequest(context) {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-
-  try {
-    const resp = await fetch(BOOST_WALL_URL, {
-      headers: { "User-Agent": "LocalBitcoiners-BoostWall-Proxy/1.0" },
-      cf: { cacheTtl: 300, cacheEverything: true },
-      signal: ctrl.signal,
-    });
-
-    if (!resp.ok) {
-      return new Response("Boost wall upstream returned an error", {
-        status: 502,
-        headers: corsHeaders,
-      });
-    }
-
-    // ⚠️ resp.ok is NOT evidence the file exists. The upstream is a relay host,
-    // and Caddy answers a path it doesn't serve with HTTP 200 and a 37-byte
-    // body: "Please use a Nostr client to connect." Passing that through would
-    // hand the page a 200 with Content-Type: application/json containing
-    // English prose, and the wall would silently render empty instead of
-    // falling back to the live relay path. Verified against this exact URL
-    // before the bots started writing the file. `looksLikeJson` below is the
-    // guard; it is a shape check, not a full parse, since parsing ~660 KB in
-    // the Function just to re-serialize it would be wasted work.
-
-    // Cheap pre-flight check on Content-Length. The streamed read below is
-    // the real guard — a hostile/misbehaving upstream can omit or lie about
-    // this header.
-    const cl = parseInt(resp.headers.get("content-length") || "", 10);
-    if (Number.isFinite(cl) && cl > RESPONSE_MAX_BYTES) {
-      return new Response("Upstream boost-wall file exceeded size limit", {
-        status: 502,
-        headers: corsHeaders,
-      });
-    }
-
-    // Stream the body, aborting once cumulative bytes exceed the cap.
-    // resp.text() would buffer the whole thing into memory before we can
-    // check size.
-    const reader = resp.body?.getReader?.();
-    if (!reader) {
-      // Older runtime — fall back to text() with a length check.
-      const text = await resp.text();
-      if (text.length > RESPONSE_MAX_BYTES) {
-        return new Response("Upstream boost-wall file exceeded size limit", {
-          status: 502,
-          headers: corsHeaders,
-        });
-      }
-      if (!looksLikeJsonArray(text)) return badUpstream(corsHeaders);
-      return new Response(text, {
-        status: 200,
-        headers: {
-          ...corsHeaders,
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "public, max-age=300",
-        },
-      });
-    }
-
-    const chunks = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > RESPONSE_MAX_BYTES) {
-        try { ctrl.abort(); } catch {}
-        try { reader.cancel(); } catch {}
-        return new Response("Upstream boost-wall file exceeded size limit", {
-          status: 502,
-          headers: corsHeaders,
-        });
-      }
-      chunks.push(value);
-    }
-    const buf = new Uint8Array(total);
-    let off = 0;
-    for (const c of chunks) { buf.set(c, off); off += c.byteLength; }
-    const json = new TextDecoder("utf-8").decode(buf);
-    if (!looksLikeJsonArray(json)) return badUpstream(corsHeaders);
-
-    return new Response(json, {
-      status: 200,
-      headers: {
-        ...corsHeaders,
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "public, max-age=300",
-      },
-    });
-  } catch (err) {
-    const isTimeout = err?.name === "AbortError";
-    return new Response(
-      isTimeout ? "Boost wall upstream timed out" : "Failed to fetch the boost wall",
-      { status: 502, headers: corsHeaders }
-    );
-  } finally {
-    clearTimeout(timer);
+  const { json, error } = await fetchUpstream();
+  if (json) {
+    saveLastGood(context, json);
+    return jsonResponse(json, corsHeaders);
   }
+  const stale = await readLastGood();
+  if (stale) {
+    return jsonResponse(stale, corsHeaders, {
+      "Cache-Control": "public, max-age=60",
+      "X-Boost-Wall": "stale",
+    });
+  }
+  return new Response(error, { status: 502, headers: corsHeaders });
 }
