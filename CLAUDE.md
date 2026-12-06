@@ -162,11 +162,15 @@ Send. Things that fail silently if missed:
   `clientSecret`, `access_token`, `nwcSecret`, `x-api-key`, `preimage`;
   a `key` only beside a private word and never in a `pub…` name; quoted,
   escaped, an array or object to its matching bracket, after a line break,
-  inside a URL's query; while a name that only describes one, `hasSecret`,
-  `readSecret`, `maxTokens`, `token_type`, and a value of true, false, null
-  or a number stay, being the login diagnostics a report needs), the name of
+  inside a URL's query, and a phrase's label (`mnemonic:`, `seed=`,
+  `passphrase:`) to the end of its line; while a name that only describes
+  one, `hasSecret`, `readSecret`, `maxTokens`, `token_type`, and a value of
+  true, false, null or a number of up to four digits stay, being the login
+  diagnostics a report needs, except under a password's label), the name of
   an email or Lightning address (the domain stays) and IPv4/IPv6 addresses.
-  Labelled values are scrubbed before decoding and again after; the text is
+  Word lists and then labelled values are scrubbed before decoding (a label
+  first took a phrase's first word and left eleven, one short of a list)
+  and everything again after; the text is
   percent-decoded until it stops changing (at most four times), so an
   encoded signer link inside another URL is caught whole (the Coordinator's
   blocker, 2026-12-06). The bug

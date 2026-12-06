@@ -187,8 +187,9 @@ check('the Coordinator\'s re-check of f (LB, 2026-12-06): encoded delimiters, ar
     ['authorization: bearer abcdefgh12345', 'authorization: bearer [token]'],
     ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: Basic [token]'],
     ['publishToken=pt123 pubkey_secret=ps456 _token=u789 2fa_secret=tf000', 'publishToken=[redacted] pubkey_secret=[redacted] _token=[redacted] 2fa_secret=[redacted]'],
-    ['seedphrase=sp111 recovery_phrase="rp 222" accesstoken=f1 clientsecret=f2 secretkey=f3',
-      'seedphrase=[redacted] recovery_phrase="[redacted]" accesstoken=[redacted] clientsecret=[redacted] secretkey=[redacted]'],
+    // A phrase's unquoted value is the rest of its line (the second re-check).
+    ['seedphrase=sp111 and more\nrecovery_phrase="rp 222" accesstoken=f1 clientsecret=f2 secretkey=f3',
+      'seedphrase=[redacted]\nrecovery_phrase="[redacted]" accesstoken=[redacted] clientsecret=[redacted] secretkey=[redacted]'],
   ]
   for (const [text, want] of cases) assert.equal(bl.scrubForReport(text), want)
   for (const ok of [
@@ -197,6 +198,20 @@ check('the Coordinator\'s re-check of f (LB, 2026-12-06): encoded delimiters, ar
     'hasSecret: false, readSecret: transient, maxTokens: 300, token_type: bearer, insecure=false, tokens: 5',
     'basic instructions here', 'phrase: hello world',
   ]) assert.equal(bl.scrubForReport(ok), ok, ok)
+})
+
+check('the Coordinator\'s second re-check (LB, 2026-12-06): a labelled phrase whole, a number that is a password, quoted brackets, an empty value', () => {
+  const words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'
+  for (const t of [`mnemonic: ${words}`, `seed=${words}`, `passphrase: ${words}`, `"mnemonic": ${words}`, `recovery_phrase=${words.split(' ').slice(0, 6).join(' ')}`]) {
+    const out = bl.scrubForReport(t)
+    for (const w of words.split(' ')) assert.ok(!new RegExp(`\\b${w}\\b`).test(out), `${w} survived: ${out}`)
+  }
+  assert.equal(bl.scrubForReport('password=123456'), 'password=[redacted]')
+  assert.equal(bl.scrubForReport('password: 12345678'), 'password: [redacted]')
+  assert.equal(bl.scrubForReport('pwd: 0000'), 'pwd: [redacted]')
+  assert.equal(bl.scrubForReport('{"secrets":{"a":"x}yLEAKY"}} after'), '{"secrets":[redacted]} after')
+  assert.equal(bl.scrubForReport('token:\npassword: hunter2'), 'token:\npassword: [redacted]')
+  assert.equal(bl.scrubForReport('tokens: 5, maxTokens: 300, hasSecret: false'), 'tokens: 5, maxTokens: 300, hasSecret: false')
 })
 
 check('ordinary text is left alone', () => {

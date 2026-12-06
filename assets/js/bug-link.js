@@ -147,8 +147,15 @@ const PHRASE_QUALIFIER = new Set(['seed', 'recovery', 'backup', 'secret', 'walle
 const DESCRIBES_HEAD = new Set(['has', 'is', 'read', 'get', 'set', 'max', 'min', 'num', 'count', 'total', 'use', 'should',
   'can', 'needs', 'show', 'store', 'drop', 'clear', 'wrap', 'unwrap', 'no', 'with', 'without', 'missing', 'valid', 'invalid'])
 const DESCRIBES_TAIL = new Set(['type', 'types', 'count', 'length', 'len', 'size', 'ttl', 'expires', 'expiry', 'kind', 'format', 'state', 'status'])
+const labelParts = (label) => label.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_-]+/).filter(Boolean)
+// A phrase's label (`mnemonic:`, `seed=`, `passphrase:`): its unquoted value
+// is the rest of the line, words and all, since a value cut at the first
+// space left eleven of twelve words (the Coordinator's re-check, 2026-12-06).
+const PHRASE_PARTS = new Set(['seed', 'seeds', 'mnemonic', 'passphrase', 'phrase', 'seedphrase', 'words'])
+// A password's label: a value of digits alone is still a password.
+const PASSWORD_PARTS = new Set(['password', 'passwords', 'passwd', 'pwd', 'passphrase'])
 function isSecretLabel(label) {
-  const parts = label.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_-]+/).filter(Boolean)
+  const parts = labelParts(label)
   if (parts.length > 1 && (DESCRIBES_HEAD.has(parts[0]) || DESCRIBES_TAIL.has(parts[parts.length - 1]))) return false
   const pub = parts.some((p) => p.startsWith('pub'))
   return parts.some((p, i) =>
@@ -160,14 +167,24 @@ function isSecretLabel(label) {
 }
 const LABELLED_SRC = `(?<![A-Za-z0-9_])([A-Za-z0-9_][A-Za-z0-9_-]{0,63})(\\\\?["']?[ \\t]*[:=]\\s*)` +
   `(?:(\\\\?")((?:(?!\\\\?").)*)(\\\\?")?|(\\\\?')((?:(?!\\\\?').)*)(\\\\?')?|([\\[{])|([^\\s"',}&\\\\\\[{]+))`
-const PLAIN_VALUE = /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?)$/i
+// A value that says nothing secret: a flag, an absence, a small count. Never
+// for a password's label, where "123456" is the password.
+const PLAIN_VALUE = /^(?:true|false|null|undefined|-?\d{1,4})$/i
 // Where an array or object value that opens at `from` ends: its matching
-// bracket, else the end of the line.
+// bracket, else the end of the line. A bracket inside a quoted string does
+// not count (`{"a":"x}y…"}`).
 function bracketEnd(text, from) {
   const stack = []
   for (let i = from; i < text.length; i++) {
     const c = text[i]
     if (c === '\n') return i
+    if (c === '"' || c === "'") {
+      let j = i + 1
+      while (j < text.length && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1
+      if (j >= text.length || text[j] === '\n') return Math.min(j, text.length)
+      i = j
+      continue
+    }
     if (c === '[' || c === '{') stack.push(c === '[' ? ']' : '}')
     else if (c === ']' || c === '}') {
       if (stack.pop() !== c) return i
@@ -181,11 +198,22 @@ function scrubLabelled(text) {
   let out = '', last = 0, m
   while ((m = re.exec(text))) {
     const [whole, label, sep, dq, , dqEnd, sq, , sqEnd, open, bare] = m
-    if (!isSecretLabel(label) || (bare && PLAIN_VALUE.test(bare))) { re.lastIndex = m.index + label.length; continue }
+    const parts = labelParts(label)
+    const skip = !isSecretLabel(label) ||
+      (bare && PLAIN_VALUE.test(bare) && !parts.some((p) => PASSWORD_PARTS.has(p))) ||
+      // An empty value at the end of its line: what follows the line break
+      // is the next label, not this one's value (`token:\npassword: x`).
+      (bare && sep.includes('\n') && /^[\w-]+[:=]/.test(bare))
+    if (skip) { re.lastIndex = m.index + label.length; continue }
     let end = m.index + whole.length
     let value
+    const from = m.index + label.length + sep.length
     if (open) {
-      end = bracketEnd(text, m.index + label.length + sep.length)
+      end = bracketEnd(text, from)
+      value = '[redacted]'
+    } else if (bare && parts.some((p) => PHRASE_PARTS.has(p) || p.endsWith('phrase'))) {
+      const nl = text.indexOf('\n', from)
+      end = nl < 0 ? text.length : nl
       value = '[redacted]'
     } else {
       value = dq ? `${dq}[redacted]${dqEnd || ''}` : sq ? `${sq}[redacted]${sqEnd || ''}` : '[redacted]'
@@ -196,6 +224,20 @@ function scrubLabelled(text) {
   }
   return out + text.slice(last)
 }
+
+/* A recovery phrase: twelve to twenty-four words of three to eight letters,
+   in each of the three ways one is written: lower case (a capital first word
+   allowed), Title Case, and capitals. Each run must keep ONE case on
+   purpose: with the i flag a capitalised word mid-line no longer broke a
+   run and real site lines were eaten (OnlyBoosts' "starter wallet open
+   failed The account changed …"), while a site line of twelve Title Case
+   or capitalised words does not occur. The blind spot left is a phrase that
+   mixes them word by word. */
+const WORD_LISTS = [
+  [new RegExp(`${WORD_START}\\b[A-Za-z][a-z]{2,7}(?:${WORD_SEP}[a-z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
+  [new RegExp(`${WORD_START}\\b[A-Z][a-z]{2,7}(?:${WORD_SEP}[A-Z][a-z]{2,7}){11,23}\\b`, 'g'), '[word list]'],
+  [new RegExp(`${WORD_START}\\b[A-Z]{3,8}(?:${WORD_SEP}[A-Z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
+]
 
 const SECRETS = [
   // nostr+walletconnect://, nostrwalletconnect://, and the percent-encoded
@@ -208,17 +250,8 @@ const SECRETS = [
   [/\blnurl1[0-9a-z]{20,}/gi, '[lnurl]'],
   [/\bNostr\s+[A-Za-z0-9+/]{40,}={0,2}/g, 'Nostr [authorization]'],
   [/(?<![0-9a-f])[0-9a-f]{64,}(?![0-9a-f])/gi, '[hex]'],          // after 0x or sk_, and longer runs too
-  /* A recovery phrase: twelve to twenty-four words of three to eight letters
-     with spaces, commas or quotes between, in each of the three ways one is
-     written: lower case (a capital first word allowed), Title Case, and
-     capitals. Each run must keep ONE case on purpose: with the i flag a
-     capitalised word mid-line no longer broke a run and real site lines
-     were eaten (OnlyBoosts' "starter wallet open failed The account changed
-     …"), while a site line of twelve Title Case or capitalised words does
-     not occur. The blind spot left is a phrase that mixes them word by word. */
-  [new RegExp(`${WORD_START}\\b[A-Za-z][a-z]{2,7}(?:${WORD_SEP}[a-z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
-  [new RegExp(`${WORD_START}\\b[A-Z][a-z]{2,7}(?:${WORD_SEP}[A-Z][a-z]{2,7}){11,23}\\b`, 'g'), '[word list]'],
-  [new RegExp(`${WORD_START}\\b[A-Z]{3,8}(?:${WORD_SEP}[A-Z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
+  // A recovery phrase (WORD_LISTS), before the labels: see scrubForReport.
+  ...WORD_LISTS,
   scrubLabelled,
   // An Authorization header's credentials, in any case. Basic's must have a
   // digit, a capital or a symbol in it (base64 does), so "basic
@@ -251,7 +284,11 @@ export function scrubForReport(text) {
   // A labelled value is scrubbed before decoding as well as after: decoding
   // turns `%2C`, `%20` or `%26` inside it into the very characters that end
   // it (`password=p%40ss%2Cw0rd` left `,w0rd`).
-  let s = scrubLabelled(String(text ?? ''))
+  // The word lists go first in that raw pass too, or a labelled phrase lost
+  // its first word to the label and kept eleven, one short of a list.
+  let s = String(text ?? '')
+  for (const [re, to] of WORD_LISTS) s = s.replace(re, to)
+  s = scrubLabelled(s)
   for (let i = 0; i < 4; i++) {
     const next = percentDecode(s)
     if (next === s) break

@@ -325,7 +325,9 @@
 // lb-v122 (2026-12-06): the Coordinator's re-check of the scrubber (encoded
 // delimiters, arrays, line breaks, Basic, more labels, fewer false blanks)
 // and a day's gap restarting the unreadable-secret count.
-const VERSION = 'lb-v122';
+// lb-v123 (2026-12-06): the second re-check: a labelled phrase is hidden
+// whole, a number under a password's label is a password, quoted brackets.
+const VERSION = 'lb-v123';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;
