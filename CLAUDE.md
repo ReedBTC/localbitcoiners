@@ -339,7 +339,10 @@ that fail silently if missed:
   `ledger_only: true` and a payment hash, settled time and sats, is a ledger
   card, id `"ph:" + payment_hash`. Anything else is not a card, and absence
   alone never makes a ledger card. Hide a ledger card with its `ph:` id in
-  `EXCLUDED_NOTE_IDS`.
+  `EXCLUDED_NOTE_IDS`. A booster's note id there hides every card whose
+  record carries that note (shown or refused, megathread reply included)
+  and a donor-only record's ledger fallback; a hidden card still covers its
+  payment.
 - **The pages still read one list.** `fetchThreadFromBoostWall` returns the
   megathread (placed by `buildThread` exactly as before) and `cards`, every
   other record as its card's event; `fetchBoostThread` adds the cards to
@@ -383,7 +386,8 @@ that fail silently if missed:
   (`looksLikeWall`), so a cut-off or empty file is served as a failure and
   never saved over the copy. The copy is rewritten only when the
   upstream's Last-Modified changes (rechecked every 15 minutes per
-  isolate, in case the Cache API evicted it). `scripts/test-boost-record.mjs`
+  isolate, in case the Cache API evicted it); one save runs at a time, and
+  one that has not settled in 30 s stops blocking the next. `scripts/test-boost-record.mjs`
   fails if the page's timeout stops outlasting the proxy's two.
 - **A new wall format can be previewed.** Every host but the production
   site (`localbitcoiners.com`, `www.`, and the project's own

@@ -289,7 +289,10 @@
 // and stats pages are gone; no live relay fallback. boosts-thread.js,
 // boost-record.js, stats-boosts.js, ep-sats.js, stats.js, boosts.html,
 // stats.html and the CSS are cached. (lb-v109 is the voice-boosts branch.)
-const VERSION = 'lb-v110';
+// lb-v111 (2026-12-05): boost-wall follow-ups. A booster's note id in
+// EXCLUDED_NOTE_IDS hides every card that carries the note.
+// boosts-thread.js is cached.
+const VERSION = 'lb-v111';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

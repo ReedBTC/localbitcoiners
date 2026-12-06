@@ -148,8 +148,11 @@ export function relaysForAddressableKinds(relays) {
 // Castamatic-message-dropping bug fixed in boost_formatter), we leave the
 // bad note on relays but suppress it here and republish a corrected reply
 // to the megathread. Keyed by the CARD id: the event id (hex) for a note,
-// "ph:<payment_hash>" for a ledger-only card (boost-record.js#cardIdOf). This
-// is the going-forward mitigation pattern for boost-publisher mistakes.
+// "ph:<payment_hash>" for a ledger-only card (boost-record.js#cardIdOf). A
+// booster's note id works too: it hides the card whose record carries that
+// note, shown or refused, and a donor-only record's ledger fallback. A
+// hidden card still covers its payment, so no second record brings it back.
+// This is the going-forward mitigation pattern for boost-publisher mistakes.
 //   2026-06-17: 4 ChadF / Ep.016 Castamatic boosts published without their
 //   💬 message line; corrected replies republished to the megathread.
 //   2026-07-22: boost note published with the wrong sat total (the leg-retry
@@ -937,6 +940,7 @@ async function fetchThreadFromBoostWall(rootId) {
     const meta = new Map()
     const paidFor = new Set()    // payment hashes a card already covers
     const donorShown = new Set() // donor note ids a show record shows
+    const hiddenByNote = new Set() // show cards whose booster's note is hidden
     const take = (id, m) => {
       meta.set(id, m)
       if (m.paymentHash) paidFor.add(m.paymentHash.toLowerCase())
@@ -945,6 +949,10 @@ async function fetchThreadFromBoostWall(rootId) {
     // the show note still renders, exactly as before lb-v86. A note it
     // refuses stays free for the donor-only record that owns it.
     const takeShow = (ev, m) => {
+      // Hiding a booster's note hides the card that carries it, whether the
+      // note passes here (and is shown) or not (and the show note would be).
+      const noteId = m.donorEvent?.id || m.donorNoteId
+      if (noteId && EXCLUDED_NOTE_IDS.has(noteId)) hiddenByNote.add(ev.id)
       if (m.donorEvent) {
         const senderHex = m.senderNpub ? npubToHex(m.senderNpub) : null
         if (donorPasses(m, senderHex)) donorShown.add(m.donorEvent.id)
@@ -1001,12 +1009,12 @@ async function fetchThreadFromBoostWall(rootId) {
       }
     }
 
-    // The megathread's events meet EXCLUDED_NOTE_IDS in buildThread; these
-    // meet it here, by card id or by the donor note they show.
-    const hidden = (ev) => EXCLUDED_NOTE_IDS.has(ev.id)
-      || EXCLUDED_NOTE_IDS.has(meta.get(ev.id)?.donorEvent?.id)
+    // The megathread's events meet EXCLUDED_NOTE_IDS by their own id in
+    // buildThread; by their booster's note, here. The cards meet both here.
+    // A hidden card was still taken above, so it covers its payment.
+    const hidden = (ev) => EXCLUDED_NOTE_IDS.has(ev.id) || hiddenByNote.has(ev.id)
     const cards = [...showCards, ...donorCards, ...ledgerCards].filter((ev) => !hidden(ev))
-    return { notes, cards, meta }
+    return { notes: notes.filter((ev) => !hiddenByNote.has(ev.id)), cards, meta }
   } catch {
     return null
   } finally {
