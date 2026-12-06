@@ -45,7 +45,7 @@ import { useModalTransition } from '../lib/useModalTransition.js'
 import { isSafeUrl } from '../lib/utils.js'
 import * as wallet from '../lib/wallet.js'
 import { payExternalBoost, distributeSats, STATUS, confirmLegSettled, legIsCheckable } from '../lib/externalBoost.js'
-import { buildExternalNoteTemplate, buildDonationNoteTemplate, sanitizeSenderName, MAX_MESSAGE_CHARS, MAX_SENDER_NAME_CHARS } from '../lib/externalBoostagram.js'
+import { buildExternalNoteTemplate, buildDonationNoteTemplate, sanitizeSenderName, MAX_MESSAGE_BYTES, MAX_SENDER_NAME_CHARS } from '../lib/externalBoostagram.js'
 import { signKindOneShareWithUser, publishSignedKindOne, fetchLnurlMeta } from '../lib/boostagram.js'
 import { signKindOneWithSite } from '../lib/siteSign.js'
 import { setBoostModalProgressVisible } from '../lib/boostModalSignal.js'
@@ -55,7 +55,7 @@ import LoginButton from './LoginButton.jsx'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
 import GifPicker from './GifPicker.jsx'
 import { withGif } from '../lib/gif.js'
-import { createMentionMap, insertMention, mentionedPubkeys, fitEdit, wellFormed } from '../../../assets/js/mention-search.js'
+import { createMentionMap, insertMention, mentionedPubkeys, fitEdit, wellFormed, utf8Bytes } from '../../../assets/js/mention-search.js'
 import ReportLink from './ReportLink.jsx'
 
 // ⚠️ WHAT A BOOST IS "FROM" WHEN NOBODY TYPED ANYTHING. It fills the
@@ -309,8 +309,10 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
    * `expandedMessage` is the only form of the message anything below this
    * reads: the TLV, the note template, the presign, the repay and the counter.
    *
-   * ⚠️ THE CAP IS MEASURED ON THE EXPANDED TEXT. MAX_MESSAGE_CHARS (200) is
-   * the boostagram's limit and a mention is 69 of it (`nostr:` + the npub),
+   * ⚠️ THE CAP IS MEASURED ON THE EXPANDED TEXT, IN UTF-8 BYTES.
+   * MAX_MESSAGE_BYTES (200) is the boostagram's limit (the keysend onion
+   * counts bytes, so an emoji is 4) and a mention is 69 of it (`nostr:` + the
+   * npub),
    * so the field's own length is not the number that matters: `onChange`
    * refuses an edit whose expansion would not fit (a deletion is always
    * accepted), and a pick that would not fit is declined with a line under the
@@ -347,7 +349,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   const expandedMessage = useMemo(() => wellFormed(withGif(mentionMapRef.current.expand(message), gif?.url)), [message, gif])
   // What the link costs out of the cap: its own characters, and the line
   // break when there are words above it.
-  const gifChars = gif ? expandedMessage.length - withGif(mentionMapRef.current.expand(message), '').length : 0
+  const gifChars = gif ? utf8Bytes(expandedMessage) - utf8Bytes(withGif(mentionMapRef.current.expand(message), '')) : 0
   const mentionPubkeys = useMemo(() => mentionedPubkeys(expandedMessage), [expandedMessage])
   // Set at the press (startPay); declared here, before the handlers below
   // read it.
@@ -374,13 +376,13 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   function onMessageChange(e) {
     const ta = e.target
     setCaret(ta.selectionStart)
-    const fit = fitEdit(message, ta.value, MAX_MESSAGE_CHARS, (t) => withGif(mentionMapRef.current.expand(t), gif?.url).length)
+    const fit = fitEdit(message, ta.value, MAX_MESSAGE_BYTES, (t) => utf8Bytes(withGif(mentionMapRef.current.expand(t), gif?.url)))
     if (!fit) {
-      setMentionNotice(`The message is at its ${MAX_MESSAGE_CHARS}-character limit.`)
+      setMentionNotice(`The message is at its limit of ${MAX_MESSAGE_BYTES}.`)
       return
     }
     setMessage(fit.text)
-    setMentionNotice(fit.cut ? `Cut to fit: the message takes up to ${MAX_MESSAGE_CHARS} characters.` : '')
+    setMentionNotice(fit.cut ? `Cut to fit: the message takes up to ${MAX_MESSAGE_BYTES}.` : '')
     if (fit.caret != null) {
       requestAnimationFrame(() => messageRef.current?.setSelectionRange(fit.caret, fit.caret))
       setCaret(fit.caret)
@@ -394,9 +396,9 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
     // (createMentionMap), or a later `@name` typed by hand becomes a mention.
     const { label, expand } = map.trial(profile)
     const { text, caret: nextCaret } = insertMention(message, range, label)
-    if (withGif(expand(text), gif?.url).length > MAX_MESSAGE_CHARS) {
+    if (utf8Bytes(withGif(expand(text), gif?.url)) > MAX_MESSAGE_BYTES) {
       // `nostr:` + a 63-character npub, which is what the wire carries.
-      setMentionNotice(`No room for @${label}: a mention takes 69 of the ${MAX_MESSAGE_CHARS} characters.`)
+      setMentionNotice(`No room for @${label}: a mention takes 69 of the ${MAX_MESSAGE_BYTES}.`)
       return
     }
     map.label(profile)
@@ -417,9 +419,9 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   function onGifPick(picked) {
     if (payStartedRef.current) { closeGifPicker(); return }
     const words = mentionMapRef.current.expand(message)
-    const whole = withGif(words, picked.url).length
-    if (whole > MAX_MESSAGE_CHARS) {
-      setMentionNotice(`No room for that GIF: its link takes ${whole - withGif(words, '').length} of the ${MAX_MESSAGE_CHARS} characters. Shorten the message and pick it again.`)
+    const whole = utf8Bytes(withGif(words, picked.url))
+    if (whole > MAX_MESSAGE_BYTES) {
+      setMentionNotice(`No room for that GIF: its link takes ${whole - utf8Bytes(withGif(words, ''))} of the ${MAX_MESSAGE_BYTES}. Shorten the message and pick it again.`)
     } else {
       setGif(picked)
       setMentionNotice('')
@@ -1315,7 +1317,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                     <textarea ref={messageRef} value={message} onChange={onMessageChange} readOnly={paying}
                       onClick={(e) => setCaret(e.target.selectionStart)}
                       onKeyUp={(e) => { if (/^Arrow|^Home$|^End$/.test(e.key)) setCaret(e.target.selectionStart) }}
-                      rows={3} maxLength={MAX_MESSAGE_CHARS}
+                      rows={3} maxLength={MAX_MESSAGE_BYTES}
                       className="block w-full bg-[var(--modal-field,#fffdf7)] border border-[var(--modal-line,#d4c4a0)] rounded-lg px-3 py-2 text-sm text-[var(--ink,#2d2010)] focus:outline-none focus:border-[var(--brand,#f7931a)] focus:ring-2 focus:ring-[var(--brand-ring,rgba(247,147,26,0.35))] resize-none leading-relaxed"
                       placeholder="Say something to the show (rides along with the boost). Type @ to mention someone." />
                     <MentionAutocomplete textareaRef={messageRef} value={message} caret={caret} onPick={onMentionPick} isPicked={isMentionPicked} />
@@ -1326,7 +1328,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                         className="disabled:opacity-40 disabled:cursor-not-allowed shrink-0 px-2 py-0.5 rounded-md border border-[var(--modal-line,#d4c4a0)] text-[11px] font-semibold tracking-wide text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)] transition-colors">GIF</button>
                       <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice}</p>
                     </div>
-                    <p className="text-[10px] text-[var(--muted,#6b5a3e)] text-right shrink-0">{expandedMessage.length}/{MAX_MESSAGE_CHARS}</p>
+                    <p className="text-[10px] text-[var(--muted,#6b5a3e)] text-right shrink-0">{utf8Bytes(expandedMessage)}/{MAX_MESSAGE_BYTES}</p>
                   </div>
                   {/* One animated <img>, the small preview and never the
                       original file (often megabytes). The grid's rule against
@@ -1336,7 +1338,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                       <img src={gif.animated || gif.still || gif.url} alt={gif.title || 'The GIF you picked'}
                         className="h-20 w-auto max-w-[9rem] rounded-lg object-cover bg-[var(--modal-inset,#f1e8d2)]" />
                       <div className="min-w-0 text-[11px] text-[var(--muted,#6b5a3e)] leading-snug">
-                        <p>The GIF is sent as a link at the end of your message and takes {gifChars} of the {MAX_MESSAGE_CHARS} characters.</p>
+                        <p>The GIF is sent as a link at the end of your message and takes {gifChars} of the {MAX_MESSAGE_BYTES}.</p>
                         <button type="button" onClick={() => { setGif(null); setMentionNotice('') }} disabled={paying}
                           className="disabled:opacity-40 mt-1 underline text-[var(--brand-d,#d97b0e)] hover:text-[var(--ink,#2d2010)]">Remove the GIF</button>
                       </div>

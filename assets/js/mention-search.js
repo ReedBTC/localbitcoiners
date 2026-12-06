@@ -442,14 +442,18 @@ export function wellFormed(text) {
  *  Local Bitcoiners' own addition. OnlyBoosts measures one byte cap on the
  *  expanded text in the field and needs no cut after it; here a message the
  *  field allowed is still cut later in four places (the voice clip's link
- *  taking its room, the keysend boostagram's 200 characters, an LNURL
+ *  taking its room, the keysend boostagram's byte budget, an LNURL
  *  recipient's `commentAllowed`, the site-signed show note's 1500), and each
- *  of those cuts goes through this. */
+ *  of those cuts goes through this. `{ bytes: true }` counts `max` in UTF-8
+ *  bytes, which is how a keysend onion counts. */
 const LINK_RE = /https?:\/\/\S+/gi
-export function sliceOutsideMentions(text, max) {
+export function sliceOutsideMentions(text, max, { bytes = false } = {}) {
   const s = String(text || '')
-  const n = Math.max(0, Math.floor(Number(max) || 0))
-  if (s.length <= n) return s
+  const m = Math.max(0, Math.floor(Number(max) || 0))
+  if ((bytes ? utf8Bytes(s) : s.length) <= m) return s
+  // With `bytes`, `max` is UTF-8 bytes (a keysend boostagram's budget is the
+  // onion's, in bytes) and becomes the longest start that fits, in units.
+  const n = bytes ? unitsWithinBytes(s, m) : m
   // The earliest start of anything the limit lands inside. A mention inside a
   // link (`https://…/nostr:npub1…`) can straddle the limit only when the link
   // does too, and the link starts first, so the minimum covers both.
@@ -473,11 +477,30 @@ export function sliceOutsideMentions(text, max) {
 function isLeadSurrogate(code) { return code >= 0xd800 && code <= 0xdbff }
 function isTrailSurrogate(code) { return code >= 0xdc00 && code <= 0xdfff }
 
+/** UTF-8 bytes of `text`, as a keysend boostagram carries it. An emoji is 4,
+ *  an accented letter 2, a mention or a link one per character. */
+const UTF8 = new TextEncoder()
+export function utf8Bytes(text) { return UTF8.encode(String(text || '')).length }
+
+// How many UTF-16 units of `s` fit in `max` UTF-8 bytes, never half a pair (a
+// lone surrogate is encoded as U+FFFD, 3 bytes, as TextEncoder does).
+function unitsWithinBytes(s, max) {
+  let used = 0, units = 0
+  for (const ch of s) {
+    const cp = ch.codePointAt(0)
+    const b = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4
+    if (used + b > max) break
+    used += b
+    units += ch.length
+  }
+  return units
+}
+
 /** The first `max` characters of a message whose LAST LINES ARE LINKS (a
  *  picked GIF, the voice clip), the words yielding to the links.
  *
  *  ⚠️ A CUT FROM THE RIGHT TAKES THE LINKS FIRST, AND THEY ARE THE POINT (the
- *  Coordinator's review, 2026-12-06). The keysend boostagram carries 200
+ *  Coordinator's review, 2026-12-06). The keysend boostagram had 200
  *  characters: 108 of words and a voice clip's 95-character link made 204,
  *  and a plain cut sent the guest's Helipad the words and no clip. So the
  *  trailing link lines are kept whole, the last one first (the clip, then
@@ -485,26 +508,27 @@ function isTrailSurrogate(code) { return code >= 0xdc00 && code <= 0xdfff }
  *  through `sliceOutsideMentions`. The same rule `composeVoiceMessage`
  *  applies at the show note's 1500. A message with no trailing link, or one
  *  whose last link alone is longer than the limit, is cut as before. */
-export function sliceKeepingLinks(text, max) {
+export function sliceKeepingLinks(text, max, { bytes = false } = {}) {
   const s = String(text || '').trim()
   const n = Math.max(0, Math.floor(Number(max) || 0))
-  if (s.length <= n) return s
+  const size = bytes ? utf8Bytes : (t) => t.length
+  if (size(s) <= n) return s
   const lines = s.split('\n')
   const links = []
   while (lines.length > 1 && /^https?:\/\/\S+$/i.test(lines[lines.length - 1].trim())) {
     links.unshift(lines.pop().trim())
   }
-  if (!links.length) return sliceOutsideMentions(s, n)
+  if (!links.length) return sliceOutsideMentions(s, n, { bytes })
   const kept = []
   let used = 0
   for (let i = links.length - 1; i >= 0; i--) {
-    const cost = links[i].length + (kept.length ? 1 : 0)
+    const cost = size(links[i]) + (kept.length ? 1 : 0)
     if (used + cost > n) break
     kept.unshift(links[i])
     used += cost
   }
-  if (!kept.length) return sliceOutsideMentions(s, n)
-  const words = sliceOutsideMentions(lines.join('\n').trimEnd(), Math.max(0, n - used - 1)).trimEnd()
+  if (!kept.length) return sliceOutsideMentions(s, n, { bytes })
+  const words = sliceOutsideMentions(lines.join('\n').trimEnd(), Math.max(0, n - used - 1), { bytes }).trimEnd()
   return words ? `${words}\n${kept.join('\n')}` : kept.join('\n')
 }
 

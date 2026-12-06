@@ -648,7 +648,8 @@ Things that fail silently if missed:
   accepts as free text), the donor's own note and the bots' fallback
   standalone, so the byte-identical rule holds with no bots change. The show
   note cuts its message at 1500 characters, so the TEXT is cut instead of the
-  link (`VOICE_TEXT_MAX`, the field's limit while a clip is attached). No
+  link (the field counts the clip's 96-character line toward its 1,500 from
+  the moment the clip is attached). No
   `imeta` is added to any note; an `.mp3` link is enough. A single-leg retry
   reports `sentMessageRef`, the message the initial run sent.
 - **The upload happens on the Boost press, before any payment** (the message
@@ -702,14 +703,29 @@ if missed:
   LNURL comment, note, presign and repay read it too.
 - **Mentions are expanded BEFORE the voice clip is composed, and no cut
   lands inside one.** A mention is 69 characters against a label of a few,
-  so both forms measure their limit on the expansion (`messageLimit`: 10,000,
-  or VOICE_TEXT_MAX with a clip; 200 on the external form) and decline a pick
-  that would not fit with a line under the field. `maxLength` stays as an
-  outer bound only (the expansion is never shorter). The cuts after the field
-  (the clip's room in `composeVoiceMessage`, the TLV's 200 in
-  `buildBoostagram`, `buildLnurlComment`'s `commentAllowed`, the show note's
-  1500) go through `sliceOutsideMentions`, which drops a mention it cannot
-  keep whole.
+  so both forms measure their limit on the expansion (`messageLimit`: the
+  show note's 1,500 with the GIF's and the clip's lines, `sentLength`; 200
+  bytes on the external form) and decline a pick that would not fit with a
+  line under the field. `maxLength` stays as an outer bound only (the
+  expansion is never shorter). The cuts after the field (the clip's room in
+  `composeVoiceMessage`, the TLV's byte budget in `buildBoostagram`,
+  `buildLnurlComment`'s `commentAllowed`, the show note's 1500) go through
+  `sliceOutsideMentions`, which drops a mention it cannot keep whole.
+- **The message is counted the way it is sent (Reed, 2026-12-06).** The show
+  and episode form holds everything sent (the words with each mention as 69,
+  the GIF's line, the voice clip's 96) to the show note's 1,500 and shows the
+  count under the field; it was 10,000 without a clip, and the show note
+  silently dropped whatever passed 1,500. A clip attached to words already
+  near the limit turns the count red and says the words will be cut. A
+  keysend boostagram counts UTF-8 BYTES, the onion's unit (1,300 bytes shared
+  with the route; a record that does not fit fails the leg, it is not cut;
+  counted in characters, 200 emoji were 400 bytes): 300 for the show form's
+  guest node legs (`SHOW_KEYSEND_MESSAGE_BYTES`; the record is at most about
+  965 bytes against 983 at five hops, held in `test-mentions.mjs`) and 200
+  for the Podcast Boosts form (`MAX_MESSAGE_BYTES`, its counter and every
+  cut). That form's record still carries the Boost Me Bitch link in both
+  `url` and `boost_link`; OnlyBoosts' 300 needs their shorter link fields
+  first (their money-paths.md, "The Boostagram Message Cap").
 - **Nothing inside a link is a mention, and a declined pick leaves no
   label.** Every rule (`expandWith`, `normaliseNpubs`, `mentionedPubkeys`)
   runs between `http(s)://` links and only where the menu could have put a
@@ -764,10 +780,11 @@ linked, stays in the picker. Things that fail silently if missed:
   and the Podcast Boosts note puts the link on its own line under the quoted
   words (`splitGif` in `externalBoostagram.js`), outside the quotation marks.
 - **The link counts toward the limit and no cut lands inside it.** The pick
-  is measured with the words (10,000, or VOICE_TEXT_MAX with a clip; 200 on
-  the Podcast Boosts form) and declined with a line under the field when it
-  does not fit. `sliceOutsideMentions` drops any `http(s)://` link the cut
-  would land in, whole, as it drops a mention, so the TLV's 200, an LNURL
+  is measured with the words (1,500 with the clip's line on the show and
+  episode form; 200 bytes on the Podcast Boosts form) and declined with a
+  line under the field when it does not fit. `sliceOutsideMentions` drops any
+  `http(s)://` link the cut would land in, whole, as it drops a mention, so
+  the TLV's byte budget, an LNURL
   `commentAllowed` and the show note's 1500 never leave half an address.
   The TLV and LNURL cuts go through `sliceKeepingLinks`: the trailing link
   lines (the clip, then the GIF) are kept whole as far as they fit and the

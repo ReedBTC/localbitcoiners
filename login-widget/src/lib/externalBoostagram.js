@@ -15,13 +15,28 @@ import { sliceOutsideMentions, sliceKeepingLinks, mentionedPubkeys, wellFormed }
 import { splitGif } from './gif.js'
 
 const TLV_BOOSTAGRAM = 7629169  // Podcasting 2.0 TLV record for the boostagram JSON
-// Boost Me Bitch's message cap. ⚠️ A MENTION IS 69 OF THEM on the wire
-// (`nostr:` + the npub), whatever the field shows: the Podcast Boosts form
+// The Podcast Boosts form's message cap, in UTF-8 BYTES (2026-12-06; it was
+// 200 characters, Boost Me Bitch's cap). A keysend boostagram rides the
+// Lightning onion, which has 1,300 bytes for the route's hop records and the
+// final hop's custom records together (BOLT 4), and a record that does not
+// fit is not cut: the wallet cannot build the onion and the leg fails.
+// Counted in characters, 200 emoji made a 400-byte message. OnlyBoosts
+// measured the record this form sends (the Boost Me Bitch link in both `url`
+// and `boost_link`) at 687 bytes before the message, median, which leaves
+// 283 at five hops, 216 at the 5th percentile; so 200 bytes, not OnlyBoosts'
+// 300, which they reach by shortening those two links. ⚠️ A MENTION IS 69 OF
+// THEM on the wire (`nostr:` + the npub), whatever the field shows: the form
 // measures the EXPANDED message against this, and every cut below goes
-// through `sliceOutsideMentions` so a longer message from the show's own
-// form (whose keysend legs come through `buildBoostagram` too) never leaves
-// half an npub in the TLV.
-export const MAX_MESSAGE_CHARS = 200
+// through `sliceOutsideMentions` so no message leaves half an npub.
+export const MAX_MESSAGE_BYTES = 200
+// The show and episode form's keysend legs (a guest paid at a node; one
+// episode of 39 on 2026-12-06) carry 300 bytes of the message, the words
+// yielding to a GIF's and a voice clip's links. That record is about 630
+// bytes before the message (Ep. 036, a 40-character name, the sender id),
+// against roughly 983 that five hops leave (1,300 less 55 per intermediate
+// hop and 97 for the final hop's own records, OnlyBoosts' figures).
+// `scripts/test-mentions.mjs` holds the sum.
+export const SHOW_KEYSEND_MESSAGE_BYTES = 300
 // Rides in the TLV record, so it is what the recipient's Helipad (or any other
 // boostagram reader) shows as the sending app. Left as LB's on fork; every
 // boost sent before this was mislabelled to the podcaster.
@@ -124,10 +139,12 @@ export function randomPreimageHex() {
  * @param {string} [p.url]         - the Boost Me Bitch episode URL
  * @param {string} [p.recipientName]
  * @param {string} [p.boostUuid]
+ * @param {number} [p.messageBytes] - the message's budget in UTF-8 bytes
  */
 export function buildBoostagram({
   legMsats, totalMsats, message, senderName, senderPubkey,
   showTitle, episodeTitle, podcastGuid, itemGuid, url, recipientName, boostUuid,
+  messageBytes = MAX_MESSAGE_BYTES,
 }) {
   const b = {
     action: 'boost',
@@ -138,8 +155,9 @@ export function buildBoostagram({
   }
   const msg = (message || '').trim()
   // ⚠️ The words yield to the trailing links (a GIF, the show form's voice
-  // clip): a guest's Helipad gets the clip whatever the words cost.
-  if (msg) b.message = wellFormed(sliceKeepingLinks(msg, MAX_MESSAGE_CHARS))
+  // clip): a guest's Helipad gets the clip whatever the words cost. Counted
+  // in bytes, the onion's unit (see MAX_MESSAGE_BYTES).
+  if (msg) b.message = wellFormed(sliceKeepingLinks(msg, messageBytes, { bytes: true }))
   if (senderName) b.sender_name = wellFormed(senderName)
   if (senderPubkey) b.sender_id = senderPubkey
   if (showTitle) b.podcast = showTitle
@@ -228,7 +246,7 @@ export function buildExternalNoteTemplate({
   // from the donor, and a "From" line on it would be the author naming
   // themselves in the third person.
   if (from) lines.push(`👤 From ${from}`)
-  const said = sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)
+  const said = sliceOutsideMentions(msg, MAX_MESSAGE_BYTES, { bytes: true })
   if (msg) lines.push(`💬 "${said}"`)
   if (gifUrl) lines.push(gifUrl)
   lines.push('')
@@ -323,7 +341,7 @@ export function buildDonationNoteTemplate({ paidSats, message, senderName, menti
   // claim. Only the bot path passes a name; a donor-signed note is already
   // from the donor.
   if (from) lines.push(`👤 From ${from}`)
-  const said = sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)
+  const said = sliceOutsideMentions(msg, MAX_MESSAGE_BYTES, { bytes: true })
   if (msg) lines.push(`💬 "${said}"`)
   if (gifUrl) lines.push(gifUrl)
   lines.push('')
@@ -400,7 +418,9 @@ export function buildLnurlComment({ descriptorUrl, message, commentAllowed }) {
   // Every cut of the message keeps a mention or a link whole or drops it
   // (`sliceOutsideMentions`): half an npub names nobody, and half a GIF's
   // address is a dead link.
-  const msg = sliceKeepingLinks((message || '').trim(), MAX_MESSAGE_CHARS)
+  // The form's own cap first, in bytes; `commentAllowed` (LUD-12) counts
+  // characters, so the cuts after this one do too.
+  const msg = sliceKeepingLinks((message || '').trim(), MAX_MESSAGE_BYTES, { bytes: true })
   const url = (descriptorUrl || '').trim()
   if (!url) return sliceKeepingLinks(msg, allowed)
 

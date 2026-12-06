@@ -15,8 +15,9 @@
  * message at SHOW_NOTE_MAX_MESSAGE, so a long text with the link after it
  * would lose the link and the clip with it. `composeVoiceMessage` cuts the
  * TEXT instead, which never bites in practice (the longest website message in
- * the ledger was 671 characters on 2026-11-29; the field's limit with a clip
- * attached is VOICE_TEXT_MAX).
+ * the ledger was 851 characters on 2026-12-06; the field counts the clip's
+ * line toward its 1,500 from the moment the clip is attached, and says so
+ * when words written before it no longer fit).
  */
 import { SHOW_NOTE_MAX_MESSAGE } from './boostagram.js'
 import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'

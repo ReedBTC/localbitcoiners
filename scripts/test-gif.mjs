@@ -31,7 +31,7 @@ import { dirname, join } from 'node:path'
 import { GIF_URL_RE, isGifUrl, withGif, splitGif, pickedGif } from '../login-widget/src/lib/gif.js'
 import { sliceOutsideMentions, pubkeyFromNpub } from '../assets/js/mention-search.js'
 import {
-  buildExternalNoteTemplate, buildDonationNoteTemplate, buildBoostagram, buildLnurlComment, MAX_MESSAGE_CHARS,
+  buildExternalNoteTemplate, buildDonationNoteTemplate, buildBoostagram, buildLnurlComment, MAX_MESSAGE_BYTES,
 } from '../login-widget/src/lib/externalBoostagram.js'
 import {
   buildShowSiteNoteTemplate, buildEpisodeBoostShareTemplate, SHOW_NOTE_MAX_MESSAGE,
@@ -176,14 +176,14 @@ ok('sliceOutsideMentions keeps a link whole or drops it, at every length', () =>
   assert.equal(sliceOutsideMentions(GIF.url, 50), '')
 })
 ok('the keysend boostagram’s 200 carries the GIF whole or not at all', () => {
-  for (let pad = MAX_MESSAGE_CHARS - GIF.url.length - 3; pad <= MAX_MESSAGE_CHARS + 2; pad++) {
+  for (let pad = MAX_MESSAGE_BYTES - GIF.url.length - 3; pad <= MAX_MESSAGE_BYTES + 2; pad++) {
     const b = buildBoostagram({ legMsats: 1000, totalMsats: 1000, message: withGif('y'.repeat(pad), GIF.url) })
-    assert.ok(b.message.length <= MAX_MESSAGE_CHARS, `pad=${pad}`)
+    assert.ok(b.message.length <= MAX_MESSAGE_BYTES, `pad=${pad}`)
     assert.ok(gifWholeOrAbsent(b.message), `pad=${pad}`)
   }
   // Words and a GIF inside the Podcast Boosts form's 200 ride whole.
-  const fits = withGif('w'.repeat(MAX_MESSAGE_CHARS - GIF.url.length - 1), GIF.url)
-  assert.equal(fits.length, MAX_MESSAGE_CHARS)
+  const fits = withGif('w'.repeat(MAX_MESSAGE_BYTES - GIF.url.length - 1), GIF.url)
+  assert.equal(fits.length, MAX_MESSAGE_BYTES)
   assert.equal(buildBoostagram({ legMsats: 1, totalMsats: 1, message: fits }).message, fits)
 })
 ok('the Lightning comment carries the GIF whole or not at all, and the words yield to it', () => {

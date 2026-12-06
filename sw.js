@@ -314,7 +314,10 @@
 // gang gang, zap, cheers, lfg, bullish.
 // lb-v118 (2026-12-06): Reed's five (great show, gang gang, boost, bullish,
 // lfg) and tighter chips, so the row fits a 375px phone.
-const VERSION = 'lb-v118';
+// lb-v119 (2026-12-06): the boost message is counted the way it is sent: the
+// show and episode form to 1,500 with the GIF and the voice clip, a counter
+// under the field; keysend records in bytes (300 a guest, 200 Podcast Boosts).
+const VERSION = 'lb-v119';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

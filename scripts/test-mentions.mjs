@@ -32,16 +32,17 @@ import { dirname, join } from 'node:path'
 import {
   npubEncode, pubkeyFromNpub, mentionQueryAt, insertMention, mentionLabel, createMentionMap,
   normaliseNpubs, mentionedPubkeys, rankSearchEvents, formatFollowers, matchesSpacedQuery, SEARCH_LIMIT,
-  sliceOutsideMentions, sliceKeepingLinks, fitEdit, wellFormed,
+  sliceOutsideMentions, sliceKeepingLinks, fitEdit, wellFormed, utf8Bytes,
 } from '../assets/js/mention-search.js'
 import { nip19 } from '../functions/_shared/nostr-sign.js'
 import {
-  buildExternalNoteTemplate, buildDonationNoteTemplate, buildBoostagram, buildLnurlComment, MAX_MESSAGE_CHARS,
+  buildExternalNoteTemplate, buildDonationNoteTemplate, buildBoostagram, buildLnurlComment, MAX_MESSAGE_BYTES,
+  SHOW_KEYSEND_MESSAGE_BYTES,
 } from '../login-widget/src/lib/externalBoostagram.js'
 import {
   buildShowSiteNoteTemplate, buildEpisodeBoostShareTemplate, SHOW_NOTE_MAX_MESSAGE, RECIPIENT_PUBKEY_HEX,
 } from '../login-widget/src/lib/boostagram.js'
-import { composeVoiceMessage, VOICE_TEXT_MAX } from '../login-widget/src/lib/voiceMessage.js'
+import { composeVoiceMessage, VOICE_TEXT_MAX, VOICE_URL_LENGTH } from '../login-widget/src/lib/voiceMessage.js'
 import { validateBoostTemplate, validateDonationTemplate, validateShowBoostTemplate } from '../functions/api/sign-boost.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -296,9 +297,9 @@ ok('the voice clip’s cut never lands inside an npub, at any length of text', (
   assert.equal(VOICE_TEXT_MAX + 1 + CLIP.length, SHOW_NOTE_MAX_MESSAGE)
 })
 ok('the keysend boostagram’s 200 never ends inside an npub', () => {
-  for (let pad = MAX_MESSAGE_CHARS - URI_A.length - 2; pad <= MAX_MESSAGE_CHARS + 2; pad++) {
+  for (let pad = MAX_MESSAGE_BYTES - URI_A.length - 2; pad <= MAX_MESSAGE_BYTES + 2; pad++) {
     const b = buildBoostagram({ legMsats: 1000, totalMsats: 1000, message: `${'y'.repeat(pad)} ${URI_A}` })
-    assert.ok(b.message.length <= MAX_MESSAGE_CHARS)
+    assert.ok(b.message.length <= MAX_MESSAGE_BYTES)
     assert.equal(hasBrokenMention(b.message), false, `pad=${pad}`)
   }
 })
@@ -369,8 +370,8 @@ ok('the keysend boostagram carries the voice clip whatever the words cost', () =
   const words = 'w'.repeat(108)
   const b = buildBoostagram({ legMsats: 1000, totalMsats: 1000, message: composeVoiceMessage(words, CLIP) })
   assert.ok(b.message.endsWith(`\n${CLIP}`), b.message)
-  assert.ok(b.message.length <= MAX_MESSAGE_CHARS)
-  assert.equal(b.message, `${'w'.repeat(MAX_MESSAGE_CHARS - CLIP.length - 1)}\n${CLIP}`)
+  assert.ok(b.message.length <= MAX_MESSAGE_BYTES)
+  assert.equal(b.message, `${'w'.repeat(MAX_MESSAGE_BYTES - CLIP.length - 1)}\n${CLIP}`)
 })
 ok('words, GIF and clip: the clip first, then the GIF if it fits, then the words', () => {
   const gif = `https://gifs.nostr.build/${'c'.repeat(64)}.gif`   // 93 characters
@@ -576,24 +577,24 @@ ok('mentions are expanded BEFORE the voice clip is composed', () => {
   assert.ok(at > 0 && compose > at && sent > compose)
 })
 ok('the limit is measured on the expansion, and a pick that would not fit is declined', () => {
-  assert.ok(form.includes('const messageLimit = allowVoice && voiceClip ? VOICE_TEXT_MAX : MESSAGE_MAX_CHARS'))
+  assert.ok(form.includes('const messageLimit = SHOW_NOTE_MAX_MESSAGE'))
   // Measured with the picked GIF's line included (withGif), as everything
-  // sent carries it.
-  assert.ok(form.includes('fitEdit(message, ta.value, messageLimit, (t) => withGif(mentionMapRef.current.expand(t), gif?.url).length)'))
-  assert.ok(form.includes('if (withGif(expand(text), gif?.url).length > messageLimit) {'))
-  assert.ok(ext.includes('fitEdit(message, ta.value, MAX_MESSAGE_CHARS, (t) => withGif(mentionMapRef.current.expand(t), gif?.url).length)'))
-  assert.ok(ext.includes('if (withGif(expand(text), gif?.url).length > MAX_MESSAGE_CHARS) {'))
+  // sent carries it, and the voice clip's line (sentLength) on the show form.
+  assert.ok(form.includes('fitEdit(message, ta.value, messageLimit, (t) => sentLength(withGif(mentionMapRef.current.expand(t), gif?.url)))'))
+  assert.ok(form.includes('if (sentLength(withGif(expand(text), gif?.url)) > messageLimit) {'))
+  assert.ok(ext.includes('fitEdit(message, ta.value, MAX_MESSAGE_BYTES, (t) => utf8Bytes(withGif(mentionMapRef.current.expand(t), gif?.url)))'))
+  assert.ok(ext.includes('if (utf8Bytes(withGif(expand(text), gif?.url)) > MAX_MESSAGE_BYTES) {'))
   // A pick is on trial until it fits, and only a kept one is registered.
   for (const [name, src] of [['show form', form], ['Podcast Boosts form', ext]]) {
     const pick = src.slice(src.indexOf('const onMentionPick = useCallback('), src.indexOf('function closeGifPicker()'))
     const trial = pick.indexOf('map.trial(profile)'), decline = pick.indexOf('No room for @'), commit = pick.indexOf('map.label(profile)')
     assert.ok(trial > 0 && decline > trial && commit > decline, name)
   }
-  assert.ok(ext.includes('{expandedMessage.length}/{MAX_MESSAGE_CHARS}'), 'the counter is the wire length')
+  assert.ok(ext.includes('{utf8Bytes(expandedMessage)}/{MAX_MESSAGE_BYTES}'), 'the counter is the wire length, in bytes')
   // `maxLength` may stay as an outer bound, and only because the expansion is
   // never shorter than the field (held under "the map" above); the cap that
   // matters is the onChange check on the expansion.
-  assert.equal(ext.includes('e.target.value.slice(0, MAX_MESSAGE_CHARS)'), false, 'the raw field is no longer what is capped')
+  assert.equal(ext.includes('e.target.value.slice(0, MAX_MESSAGE_BYTES)'), false, 'the raw field is no longer what is capped')
 })
 ok('only the booster’s own note gets the mention `p` tags; the show note gets none', () => {
   const donor = form.slice(form.indexOf('buildEpisodeBoostShareTemplate({'), form.indexOf('signedKindOne = await signKindOneShareWithUser'))
@@ -653,6 +654,103 @@ ok('the built widget carries the menu', () => {
   const bundle = read('assets/widgets/login-widget.js')
   assert.ok(bundle.includes('People to mention') && bundle.includes('Primal connect timed out'),
     'rebuild the widget: cd login-widget && npm run build')
+})
+
+// ── Counting the message (Reed, 2026-12-06) ─────────────────────────────────
+// The show and episode form counts everything sent against the show note's
+// 1,500; a keysend boostagram counts UTF-8 bytes, the onion's unit.
+const GIF_URL = `https://gifs.nostr.build/${'cd'.repeat(32)}.gif`
+ok('the show form counts words, mentions, the GIF and the clip against 1,500', () => {
+  assert.equal(SHOW_NOTE_MAX_MESSAGE, 1500)
+  assert.ok(form.includes('const messageLimit = SHOW_NOTE_MAX_MESSAGE'))
+  assert.equal(/MESSAGE_MAX_CHARS|10_000/.test(form), false, 'the 10,000 is gone')
+  assert.ok(form.includes('(body) => body.length + (hasClip ? (body.trim() ? 1 : 0) + VOICE_URL_LENGTH : 0)'))
+  assert.ok(form.includes('const usedChars = sentLength(expandedMessage.trim())'))
+  assert.ok(form.includes('{usedChars.toLocaleString(\'en-US\')}/{messageLimit.toLocaleString(\'en-US\')}'), 'the counter')
+  assert.ok(form.includes('const whole = sentLength(withGif(words, picked.url))'), 'a GIF pick counts the clip too')
+  // sentLength is composeVoiceMessage's arithmetic: the body, a line break
+  // when there is one, the clip's 95.
+  for (const body of ['', 'hi', withGifLine('hi'), withGifLine('')]) {
+    const n = body.length + (body.trim() ? 1 : 0) + VOICE_URL_LENGTH
+    assert.equal(composeVoiceMessage(body, CLIP).length, n, JSON.stringify(body))
+  }
+  // Reed's example: a mention, a GIF and a voice clip are 259 before a word.
+  const bare = `${URI_A}\n${GIF_URL}`
+  assert.equal(bare.length + 1 + VOICE_URL_LENGTH, 259)
+  // At exactly the limit nothing is cut; the show note carries it whole.
+  const words = 'w'.repeat(1500 - 1 - GIF_URL.length - 1 - VOICE_URL_LENGTH)
+  const sent = composeVoiceMessage(`${words}\n${GIF_URL}`, CLIP)
+  assert.equal(sent.length, 1500)
+  assert.ok(sent.startsWith(words) && sent.endsWith(`${GIF_URL}\n${CLIP}`))
+  // Over it (a clip attached to words already near the limit) the form says so.
+  assert.ok(form.includes('the end of your words will be cut to make room for the voice message'))
+})
+function withGifLine(words) { return words ? `${words}\n${GIF_URL}` : GIF_URL }
+ok('a byte cut never passes its budget, never splits an emoji, keeps a mention or a link whole', () => {
+  assert.equal(utf8Bytes('🧡'), 4)
+  assert.equal(utf8Bytes('é'), 2)
+  for (const unit of ['🧡', 'é', '漢', 'a']) {
+    for (let max = 0; max <= 40; max++) {
+      const cut = sliceOutsideMentions(unit.repeat(30), max, { bytes: true })
+      assert.ok(utf8Bytes(cut) <= max && wellFormed(cut) === cut, `${unit} ${max}`)
+      assert.ok(cut === unit.repeat(30) || utf8Bytes(cut) > max - utf8Bytes(unit), `${unit} ${max}: the longest start that fits`)
+    }
+  }
+  for (let pad = 0; pad <= 80; pad++) {
+    const msg = `${'🧡'.repeat(pad)} ${URI_A} and https://example.com/${'x'.repeat(30)} end`
+    const cut = sliceOutsideMentions(msg, 200, { bytes: true })
+    assert.ok(utf8Bytes(cut) <= 200 && wellFormed(cut) === cut, `pad=${pad}`)
+    assert.ok(!/nostr:npub1\S*$/.test(cut) || cut.includes(URI_A), `pad=${pad}: whole mention or none`)
+    assert.ok(!/https:\/\/\S*$/.test(cut) || cut.includes(`https://example.com/${'x'.repeat(30)}`), `pad=${pad}: whole link or none`)
+  }
+  // The trailing links are kept whole and the words, counted in bytes, yield.
+  const k = sliceKeepingLinks(`${'🧡'.repeat(100)}\n${GIF_URL}\n${CLIP}`, 300, { bytes: true })
+  assert.ok(k.endsWith(`${GIF_URL}\n${CLIP}`) && utf8Bytes(k) <= 300 && wellFormed(k) === k)
+  // Plain ASCII is counted exactly as before.
+  assert.equal(sliceKeepingLinks('a'.repeat(300), 200, { bytes: true }), sliceKeepingLinks('a'.repeat(300), 200))
+})
+ok('the keysend boostagram carries at most its byte budget', () => {
+  assert.equal(MAX_MESSAGE_BYTES, 200)
+  assert.equal(SHOW_KEYSEND_MESSAGE_BYTES, 300)
+  // 200 emoji used to ride as 400 bytes (200 UTF-16 units).
+  const b = buildBoostagram({ legMsats: 1000, totalMsats: 1000, message: '🧡'.repeat(200) })
+  assert.ok(utf8Bytes(b.message) <= MAX_MESSAGE_BYTES && wellFormed(b.message) === b.message)
+  const g = buildBoostagram({ legMsats: 1000, totalMsats: 1000, message: `${'🧡'.repeat(200)}\n${GIF_URL}\n${CLIP}`, messageBytes: SHOW_KEYSEND_MESSAGE_BYTES })
+  assert.ok(utf8Bytes(g.message) <= 300 && g.message.endsWith(`${GIF_URL}\n${CLIP}`), 'a guest gets the GIF and the clip')
+  // The show form's guest leg asks for 300; the Podcast Boosts legs take 200.
+  const legs = read('login-widget/src/lib/payAllLegs.js')
+  assert.ok(legs.includes('messageBytes: SHOW_KEYSEND_MESSAGE_BYTES,'))
+  assert.equal(read('login-widget/src/lib/externalBoost.js').includes('messageBytes'), false)
+})
+ok('the show form\'s guest record with 300 bytes of message fits a five-hop onion', () => {
+  // OnlyBoosts' budget: 1,300 bytes, 55 per intermediate hop, 97 for the
+  // final hop's own records, so 983 at five hops for the boostagram record
+  // (its type and length take a few more; 8 are allowed here).
+  const ROOM = 1300 - 4 * 55 - 97
+  const rec = buildBoostagram({
+    legMsats: 4_999_999_000, totalMsats: 5_000_000_000,
+    message: `${'🧡'.repeat(200)}\n${GIF_URL}\n${CLIP}`,
+    senderName: '🧡'.repeat(20),
+    showTitle: 'Local Bitcoiners',
+    // The feed's longest title on 2026-12-06 is 77 bytes; this is 120.
+    episodeTitle: 'x'.repeat(120),
+    podcastGuid: '56fbb1aa-da79-5e4b-bebc-3b934ab8914c',
+    itemGuid: '00000000-0000-0000-0000-000000000000',
+    url: 'https://localbitcoiners.com/ep100',
+    recipientName: 'spencer@pay.bowlafterbowl.com',
+    boostUuid: SESSION,
+    messageBytes: SHOW_KEYSEND_MESSAGE_BYTES,
+  })
+  const bytes = utf8Bytes(JSON.stringify(rec))
+  assert.ok(bytes + 8 <= ROOM, `${bytes} bytes against ${ROOM}`)
+})
+ok('the Podcast Boosts form counts bytes everywhere it cuts', () => {
+  const c = buildLnurlComment({ descriptorUrl: '', message: '🧡'.repeat(200), commentAllowed: 5000 })
+  assert.ok(utf8Bytes(c) <= MAX_MESSAGE_BYTES && wellFormed(c) === c)
+  const lib = read('login-widget/src/lib/externalBoostagram.js')
+  assert.equal((lib.match(/const said = sliceOutsideMentions\(msg, MAX_MESSAGE_BYTES, \{ bytes: true \}\)/g) || []).length, 2, 'both notes')
+  assert.ok(ext.includes('const whole = utf8Bytes(withGif(words, picked.url))'))
+  assert.equal(/MAX_MESSAGE_CHARS/.test(ext + lib), false)
 })
 
 console.log(`\n${passed} checks passed`)

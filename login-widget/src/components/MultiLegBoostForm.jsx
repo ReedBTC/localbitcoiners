@@ -33,6 +33,7 @@ import {
   buildShowSiteNoteTemplate,
   signKindOneShareWithUser,
   SHOW_SENDER_NAME_CHARS,
+  SHOW_NOTE_MAX_MESSAGE,
 } from '../lib/boostagram.js'
 import { confirmLegSettled, legIsCheckable } from '../lib/externalBoost.js'
 import { signKindOneWithSite } from '../lib/siteSign.js'
@@ -47,7 +48,7 @@ import BoostExpectations from './BoostExpectations.jsx'
 import BoostProgressView from './BoostProgressView.jsx'
 import VoiceRecorder from './VoiceRecorder.jsx'
 import { uploadBlob } from '../lib/blossom.js'
-import { composeVoiceMessage, voiceClipHash, voiceFilename, VOICE_TEXT_MAX } from '../lib/voiceMessage.js'
+import { composeVoiceMessage, voiceClipHash, voiceFilename, VOICE_URL_LENGTH } from '../lib/voiceMessage.js'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
 import { createMentionMap, insertMention, mentionedPubkeys, fitEdit, wellFormed } from '../../../assets/js/mention-search.js'
 import ReportLink from './ReportLink.jsx'
@@ -56,10 +57,13 @@ import { withGif } from '../lib/gif.js'
 
 const MIN_SATS = 100
 const MAX_SATS = 5_000_000
-// The message's limit without a voice clip: the kind 30078 receipt's own cap
-// (`MAX_BOOSTAGRAM_MESSAGE_CHARS` in boostagram.js). With a clip it is
-// VOICE_TEXT_MAX. Both are measured on the EXPANDED message; see `messageLimit`.
-const MESSAGE_MAX_CHARS = 10_000
+// The message's limit is the show note's (SHOW_NOTE_MAX_MESSAGE, 1,500), the
+// shortest place that carries it whole, and it counts EVERYTHING that is
+// sent: the words with each mention expanded (69), a GIF's line and a voice
+// clip's line (96). Reed, 2026-12-06: count it up the way OnlyBoosts does,
+// at 1,500 rather than its 300, since the hosts read boosts off the wall and
+// not in Helipad. It was 10,000 without a clip, and the show note dropped
+// whatever passed 1,500 (a trailing GIF with it). See `sentLength`.
 // The field grows with its text up to this, then scrolls inside itself, so a
 // long message (the naddr-interpolated boost-existing-meetup flow) does not
 // push the modal arbitrarily tall.
@@ -215,7 +219,21 @@ export default function MultiLegBoostForm({
   const gifButtonRef = useRef(null)
   // Through `wellFormed`: no half of an emoji ever reaches a payment or a note.
   const expandedMessage = useMemo(() => wellFormed(withGif(mentionMapRef.current.expand(message), gif?.url)), [message, gif])
-  const messageLimit = allowVoice && voiceClip ? VOICE_TEXT_MAX : MESSAGE_MAX_CHARS
+  const messageLimit = SHOW_NOTE_MAX_MESSAGE
+  const hasClip = !!(allowVoice && voiceClip)
+  // What a composed body (expanded words and the GIF's line) costs once the
+  // voice clip's line is added at the press (`composeVoiceMessage`): the
+  // counter, the field, a mention and a GIF are all held to this.
+  const sentLength = useCallback(
+    (body) => body.length + (hasClip ? (body.trim() ? 1 : 0) + VOICE_URL_LENGTH : 0),
+    [hasClip],
+  )
+  const usedChars = sentLength(expandedMessage.trim())
+  // A clip attached to words already near the limit: the press keeps the clip
+  // and cuts the words (`composeVoiceMessage`), so say so before it happens.
+  const overNotice = usedChars > messageLimit
+    ? `${(usedChars - messageLimit).toLocaleString('en-US')} over: the end of your words will be cut to make room for the voice message.`
+    : ''
   // What the link costs out of the limit: its own characters, and the line
   // break when there are words above it.
   const gifChars = gif ? expandedMessage.length - withGif(mentionMapRef.current.expand(message), '').length : 0
@@ -226,7 +244,7 @@ export default function MultiLegBoostForm({
     const ta = e.target
     setCaret(ta.selectionStart)
     const limit = messageLimit.toLocaleString('en-US')
-    const fit = fitEdit(message, ta.value, messageLimit, (t) => withGif(mentionMapRef.current.expand(t), gif?.url).length)
+    const fit = fitEdit(message, ta.value, messageLimit, (t) => sentLength(withGif(mentionMapRef.current.expand(t), gif?.url)))
     if (!fit) {
       setMentionNotice(`The message is at its ${limit}-character limit.`)
       return
@@ -249,7 +267,7 @@ export default function MultiLegBoostForm({
     // (createMentionMap), or a later `@name` typed by hand becomes a mention.
     const { label, expand } = map.trial(profile)
     const { text, caret: nextCaret } = insertMention(message, range, label)
-    if (withGif(expand(text), gif?.url).length > messageLimit) {
+    if (sentLength(withGif(expand(text), gif?.url)) > messageLimit) {
       // `nostr:` + a 63-character npub, which is what every copy of the
       // message carries.
       setMentionNotice(`No room for @${label}: a mention takes 69 of the ${messageLimit.toLocaleString('en-US')} characters.`)
@@ -263,7 +281,7 @@ export default function MultiLegBoostForm({
       const ta = messageRef.current
       if (ta) { ta.focus(); ta.setSelectionRange(nextCaret, nextCaret); fitMessageHeight(ta) }
     })
-  }, [message, messageLimit, gif])
+  }, [message, messageLimit, gif, sentLength])
   // Focus goes back to the button the picker was opened from, on a pick and
   // on a cancel alike; the form under the picker is inert until then.
   function closeGifPicker() {
@@ -272,9 +290,9 @@ export default function MultiLegBoostForm({
   }
   function onGifPick(picked) {
     const words = mentionMapRef.current.expand(message)
-    const whole = withGif(words, picked.url).length
+    const whole = sentLength(withGif(words, picked.url))
     if (whole > messageLimit) {
-      setMentionNotice(`No room for that GIF: its link takes ${whole - withGif(words, '').length} of the ${messageLimit.toLocaleString('en-US')} characters. Shorten the message and pick it again.`)
+      setMentionNotice(`No room for that GIF: its link takes ${whole - sentLength(withGif(words, ''))} of the ${messageLimit.toLocaleString('en-US')} characters. Shorten the message and pick it again.`)
     } else {
       setGif(picked)
       setMentionNotice('')
@@ -987,19 +1005,24 @@ export default function MultiLegBoostForm({
           />
           <MentionAutocomplete textareaRef={messageRef} value={message} caret={caret} onPick={onMentionPick} isPicked={isMentionPicked} />
         </div>
-        {/* The notice is always rendered (empty, it takes no space) so the
+        {/* The notice is always rendered (empty when there is none) so the
             live region exists before the notice arrives and a screen reader
-            announces it. The GIF button sits beside it, OnlyBoosts' place. */}
-        {allowGif && overlayHost ? (
-          <div className="mt-1 flex items-baseline gap-2">
-            <button ref={gifButtonRef} type="button" onClick={() => setGifOpen(true)} disabled={!!prepareLabel}
-              aria-label={gif ? 'Change the GIF' : 'Add a GIF'}
-              className="shrink-0 px-2 py-0.5 rounded-md border border-[var(--modal-line,#d4c4a0)] text-[11px] font-semibold tracking-wide text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors">GIF</button>
-            <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice}</p>
+            announces it. The GIF button sits beside it and the counter at the
+            right, OnlyBoosts' places. */}
+        <div className="mt-1 flex items-baseline justify-between gap-3">
+          <div className="min-w-0 flex items-baseline gap-2">
+            {allowGif && overlayHost && (
+              <button ref={gifButtonRef} type="button" onClick={() => setGifOpen(true)} disabled={!!prepareLabel}
+                aria-label={gif ? 'Change the GIF' : 'Add a GIF'}
+                className="shrink-0 px-2 py-0.5 rounded-md border border-[var(--modal-line,#d4c4a0)] text-[11px] font-semibold tracking-wide text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors">GIF</button>
+            )}
+            <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice || overNotice}</p>
           </div>
-        ) : (
-          <p className={`text-[10px] text-[var(--muted,#6b5a3e)] leading-snug ${mentionNotice ? 'mt-1' : ''}`} aria-live="polite">{mentionNotice}</p>
-        )}
+          {/* Everything that is sent, as the show note counts it: mentions
+              expanded, the GIF's line and the voice clip's. Over the limit
+              only when a clip was attached to words already near it. */}
+          <p className={`text-[10px] text-right shrink-0 ${usedChars > messageLimit ? 'text-[var(--danger,#b3261e)]' : 'text-[var(--muted,#6b5a3e)]'}`}>{usedChars.toLocaleString('en-US')}/{messageLimit.toLocaleString('en-US')}</p>
+        </div>
         {/* One animated <img>, the small preview and never the original file
             (often megabytes). The grid's rule against animated images is
             about hundreds of them. */}
