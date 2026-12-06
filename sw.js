@@ -294,10 +294,12 @@
 // and stats pages are gone; no live relay fallback. boosts-thread.js,
 // boost-record.js, stats-boosts.js, ep-sats.js, stats.js, boosts.html,
 // stats.html and the CSS are cached.
-// lb-v112 (2026-12-05): voice boosts (the lb-v107 entry above) reach main
-// after lb-v110, and after lb-v111 (boost-wall-followups) when that lands
-// first, so they ship under this number. Never reuse lb-v109: it was this
-// branch's number before the boost wall merged.
+// lb-v111 (2026-12-05): boost-wall follow-ups. A booster's note id in
+// EXCLUDED_NOTE_IDS hides every card that carries the note.
+// boosts-thread.js is cached.
+// lb-v112 (2026-12-06): voice boosts (the lb-v107 entry above) reach main
+// after lb-v110 and lb-v111, so they ship under this number. Never reuse
+// lb-v109: it was this branch's number before the boost wall merged.
 const VERSION = 'lb-v112';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;

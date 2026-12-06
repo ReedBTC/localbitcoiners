@@ -10,7 +10,7 @@ formatted kind-1 notes to Nostr crediting the senders.
 
 | Bot | Purpose | Schedule |
 |---|---|---|
-| `boost-publisher/` | Publishes a Nostr note for every incoming boost — Fountain BOLT11, keysend, website V4V 2.0, Castamatic, etc. | every 10 min |
+| `boost-publisher/` | Posts a show note for every incoming boost (Fountain BOLT11, keysend, website V4V 2.0, Castamatic and others), with NIP-73 tags only when no other note of the boost is on Nostr, and keeps the boost wall file | every 10 min |
 | `clips-publisher/` | Publishes a daily episode clip pulled from `data/clips.csv` | weekdays, 1 PM ET |
 | `boost-leaders/` | Leaderboard: who has boosted the most distinct episodes | manual |
 | `top-boosts/` | Leaderboard: biggest single boosts of all time | manual |
@@ -27,9 +27,13 @@ bots/
 ├── shared/
 │   ├── nostr_utils.py         # bech32, NIP-01 signing, relay publish, follow lists
 │   ├── boost_formatter.py     # the classifier — turns an Alby tx into a typed boost
-│   └── seed_episode_ids.py    # one-time bootstrap for the episode-id cache
+│   ├── seed_episode_ids.py    # one-time bootstrap for the episode-id cache
+│   └── ob_boostbot/           # OnlyBoosts' decision engine, vendored at a pinned commit
 ├── boost-publisher/           # one bot per directory
-│   └── local_bitcoiners_boosts.py
+│   ├── local_bitcoiners_boostbot.py   # the live boost bot (since 2026-12-05)
+│   ├── local_bitcoiners_boosts.py     # the publisher it replaced, kept as the rollback
+│   ├── boost_wall.py                  # the boost wall's record shape and save path
+│   └── build_boost_wall.py            # the daily rebuild
 ├── boost-leaders/
 ├── top-boosts/
 ├── profiles/                  # read-only: caches kind-0s, publishes nothing
@@ -103,22 +107,33 @@ the dry-run output**, since Nostr publishes can't be undone.
 
 ## The boost wall (`data/boost_wall.json`)
 
-The website used to rebuild the boost mega-thread in the browser on every
-page load. `boost-publisher` now also maintains that thread as a static
-file: each record is the raw signed kind-1 reply plus the payment context
-(sats, episode, app, sender) that was in hand when it was published. The
-site fetches one cached JSON instead of a multi-megabyte thread query, and
-still verifies every signature client-side.
+The boost page reads one static file rather than Nostr.
+`data/boost_wall.json` holds one record per boost, and a record is one of
+three kinds:
+
+- **Show note**: the show's signed kind-1 for the boost (a reply in the old
+  megathread for boosts before 2026-12-05, a top-level note since), with the
+  booster's own note beside it when one exists. The site shows the booster's
+  note when the record has one.
+- **Booster's note alone**: the booster's signed kind-1, for a boost the
+  show never posted a note for.
+- **Ledger alone**: no note at all; the amount, time, episode and message
+  come from the sats ledger, and the site prints "Not on Nostr".
+
+Every record carries the payment context (sats, episode, app, sender), and
+the site still verifies every signature client-side.
 
 Two writers, one shape (`boost-publisher/boost_wall.py`):
 
-- `local_bitcoiners_boosts.py` appends each boost as it publishes it, then
-  pushes the file to the VPS — near-real-time.
-- `build_boost_wall.py` rebuilds the whole file from a relay scan of the
-  thread. This is not just a one-off backfill: the publisher only knows
-  about notes *it* wrote, while the site renders every kind-1 in the
-  thread — including hand-published corrections and replies from other
-  people. Run it on a timer to keep those on the wall.
+- `local_bitcoiners_boostbot.py` adds or updates the record for each boost
+  as it handles it, then pushes the file to the VPS.
+- `build_boost_wall.py` runs daily. It reconciles the file against the
+  relays and the ledger, attaches a booster's note that arrived late, and
+  gives every boost in the ledger a record. It publishes nothing.
+
+The file has one invariant: no payment sits on two records and no booster's
+note sits on two records. `save_wall` refuses to write a file that breaks
+it, and the bot exits non-zero so the failure opens an issue.
 
 ```bash
 python3 bots/boost-publisher/build_boost_wall.py --dry-run   # report only

@@ -340,7 +340,10 @@ that fail silently if missed:
   `ledger_only: true` and a payment hash, settled time and sats, is a ledger
   card, id `"ph:" + payment_hash`. Anything else is not a card, and absence
   alone never makes a ledger card. Hide a ledger card with its `ph:` id in
-  `EXCLUDED_NOTE_IDS`.
+  `EXCLUDED_NOTE_IDS`. A booster's note id there hides every card whose
+  record carries that note (shown or refused, megathread reply included)
+  and a donor-only record's ledger fallback; a hidden card still covers its
+  payment.
 - **The pages still read one list.** `fetchThreadFromBoostWall` returns the
   megathread (placed by `buildThread` exactly as before) and `cards`, every
   other record as its card's event; `fetchBoostThread` adds the cards to
@@ -384,7 +387,8 @@ that fail silently if missed:
   (`looksLikeWall`), so a cut-off or empty file is served as a failure and
   never saved over the copy. The copy is rewritten only when the
   upstream's Last-Modified changes (rechecked every 15 minutes per
-  isolate, in case the Cache API evicted it). `scripts/test-boost-record.mjs`
+  isolate, in case the Cache API evicted it); one save runs at a time, and
+  one that has not settled in 30 s stops blocking the next. `scripts/test-boost-record.mjs`
   fails if the page's timeout stops outlasting the proxy's two.
 - **A new wall format can be previewed.** Every host but the production
   site (`localbitcoiners.com`, `www.`, and the project's own
@@ -731,7 +735,8 @@ everything already on the wall stays as it is; the show still posts a note
 for every boost, top-level, and "only include the NIP73 tags if the note
 isn't already on Nostr"; a boost with no show note still gets a card, from
 the booster's own note or from the ledger, and nothing is published to make
-one. Two halves, and the second is NOT live until Reed's cut-over go.
+one. Two halves; the wall went live on 2026-12-05 and the bot the same
+day (Reed's go, 23:06 UTC).
 
 **The wall** (`bots/boost-publisher/boost_wall.py`, `build_boost_wall.py`,
 `test_boost_wall_ledger.py`). `data/boost_wall.json` holds one record per
@@ -782,8 +787,11 @@ payment on two records has no rule to settle it and is fixed by hand.
 it is never a second record for the same payment.
 
 **The boost bot** (`bots/boost-publisher/local_bitcoiners_boostbot.py`,
-`test_boostbot.py`; `DRY_RUN = True` and `--live` both gate a publish). It
-replaces `local_bitcoiners_boosts.py` at the cut-over and shares its
+`test_boostbot.py`; `DRY_RUN = False` in the file and `--live` on the command
+line both gate a publish, so a run by hand without the flag is a dry run).
+Live since 2026-12-05: `boost-publisher.service` runs it with `--live`. It
+replaced `local_bitcoiners_boosts.py`, which stays in the repo as the
+rollback (the unit's old ExecStart), and shares its
 `last_seen.txt` and `published_events.json`, so **the two must never run
 live together**. Things that fail silently if missed:
 

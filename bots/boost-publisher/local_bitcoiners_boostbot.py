@@ -79,7 +79,7 @@ from local_bitcoiners_boosts import fetch_transactions, STATE_FILE, CREDENTIALS_
 coverage = ob_engine.coverage
 
 # --- Config ---
-DRY_RUN = True            # `--live` is also needed to publish; this alone forbids it
+DRY_RUN = False           # live since the cut-over of 2026-12-05 (Reed's go); `--live` is still needed to publish
 
 HERE         = Path(__file__).resolve().parent
 PENDING_FILE = HERE / "boostbot_pending.json"
