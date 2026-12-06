@@ -310,7 +310,9 @@
 // lb-v115 (2026-12-06): the GIF picker's starter words are what boosters here
 // actually say (thank you, great job, salute, love, zap, cheers, lfg, bullish).
 // lb-v116 (2026-12-06): "gang gang" replaces love among them (Reed).
-const VERSION = 'lb-v116';
+// lb-v117 (2026-12-06): six of them, so the row needs no scrolling: great show,
+// gang gang, zap, cheers, lfg, bullish.
+const VERSION = 'lb-v117';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;
