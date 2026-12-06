@@ -21,6 +21,7 @@ import {
   registerEvent,
 } from '/assets/js/boosts-thread.js'
 import { nip19 } from '/assets/widgets/nostr-tools.js'
+import { reportButton } from '/assets/js/bug-link.js'
 
 // ── Module state ─────────────────────────────────────────────────────
 const state = {
@@ -953,14 +954,28 @@ function promiseWithTimeout(promise, ms, message) {
 }
 
 // ── Toast ────────────────────────────────────────────────────────────
+/* An error the site did not expect carries a low-profile "Report this"
+   (bug-link.js, ported from OnlyBoosts 2026-12-06) and stays up longer,
+   held while the link is pointed at or focused. */
 function showToast(text, isError = false) {
   const t = document.createElement('div')
   t.className = 'lb-toast' + (isError ? ' is-error' : '')
   t.textContent = text
-  document.body.appendChild(t)
-  requestAnimationFrame(() => t.classList.add('show'))
-  setTimeout(() => {
+  let timer = null
+  const hide = () => {
+    clearTimeout(timer)
     t.classList.remove('show')
     setTimeout(() => t.remove(), 350)
-  }, 3000)
+  }
+  const report = isError ? reportButton(text, 'Boost note menu') : null
+  if (report) {
+    t.append(' ', report)
+    report.addEventListener('click', hide)
+    report.addEventListener('pointerenter', () => clearTimeout(timer))
+    report.addEventListener('focus', () => clearTimeout(timer))
+    report.addEventListener('pointerleave', () => { clearTimeout(timer); timer = setTimeout(hide, 2000) })
+  }
+  document.body.appendChild(t)
+  requestAnimationFrame(() => t.classList.add('show'))
+  timer = setTimeout(hide, report ? 6000 : 3000)
 }

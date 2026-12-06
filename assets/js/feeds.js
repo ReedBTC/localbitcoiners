@@ -30,6 +30,7 @@ import {
   KIND_TIME_EVENT,
 } from '/assets/js/calendar-events.js'
 import { SimplePool, verifyEvent, nip19 } from '/assets/widgets/nostr-tools.js'
+import { reportButton } from '/assets/js/bug-link.js'
 // Supporter-set resolution lives in one shared module; re-exported below so
 // home-feeds.js keeps importing resolveSupporters from feeds.js unchanged.
 import { resolveSupporters } from '/assets/js/supporter-set.js'
@@ -95,6 +96,9 @@ function appendPlaceholder(list, title, body) {
   strong.textContent = title
   ph.appendChild(strong)
   ph.appendChild(document.createTextNode(body))
+  // A failure placeholder ("Couldn’t load …") offers the report link (bug-link.js, 2026-12-06); an empty one does not.
+  const rb = /^Couldn[’']t load/.test(title) ? reportButton(`${title}. ${body || ''}`, 'Feeds') : null
+  if (rb) ph.append(' ', rb)
   list.appendChild(ph)
 }
 

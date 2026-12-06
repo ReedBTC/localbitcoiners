@@ -3,6 +3,7 @@ import * as wallet from '../lib/wallet.js'
 import { lockBodyScroll, unlockBodyScroll } from '../lib/scrollLock.js'
 import { useModalTransition } from '../lib/useModalTransition.js'
 import { scrubSecrets } from '../lib/utils.js'
+import ReportLink from './ReportLink.jsx'
 
 /**
  * Standalone NWC connect modal — extracted from EpisodeBoostModal's
@@ -204,7 +205,7 @@ export default function WalletConnectModal({ user, onClose, onConnected, onReque
             </div>
 
             {error && (
-              <p className="text-xs text-[var(--danger,#b3261e)]">{error}</p>
+              <p className="text-xs text-[var(--danger,#b3261e)]">{error}<ReportLink message={error} where="Connect a wallet" /></p>
             )}
 
             <button

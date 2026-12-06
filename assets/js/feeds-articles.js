@@ -27,6 +27,7 @@ import {
 } from '/assets/js/onlyboosts.js'
 import { fetchProfilesFromPrimal, setCachedProfile, STATIC_RELAYS } from '/assets/js/boosts-thread.js'
 import { buildActionBar, configureBoostActions } from '/assets/js/boost-actions.js'
+import { reportButton } from '/assets/js/bug-link.js'
 import { marked } from '/assets/widgets/marked.esm.js'
 import DOMPurify from '/assets/widgets/dompurify.esm.js'
 import { ensureLoginWidget } from '/assets/js/widget-loader.js'
@@ -97,6 +98,9 @@ function renderPlaceholder(list, title, body) {
     h('strong', { text: title }),
     document.createTextNode(body),
   ]))
+  // A failure placeholder ("Couldn’t load …") offers the report link (bug-link.js, 2026-12-06); an empty one does not.
+  const rb = /^Couldn[’']t load/.test(title) ? reportButton(`${title}. ${body || ''}`, 'Articles feed') : null
+  if (rb) list.querySelector('.feed-placeholder')?.append(' ', rb)
 }
 
 // ── URL / image safety ───────────────────────────────────────────────

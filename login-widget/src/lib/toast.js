@@ -41,10 +41,16 @@ export function getToasts() {
  * @param {string} opts.message     — the body text
  * @param {'info'|'error'|'success'} [opts.kind] — visual variant
  * @param {number} [opts.durationMs] — auto-dismiss delay
+ * @param {string} [opts.where] — the surface, named in a report from it
  */
-export function pushToast({ message, kind = 'info', durationMs = DEFAULT_DURATION_MS }) {
+/* An error toast carries a "Report this" link when the error is one the
+   site did not expect (ToastHost, ported from OnlyBoosts 2026-12-06), so it
+   stays up long enough to be read and pressed; `where` names the surface
+   for the report. */
+const ERROR_DURATION_MS = 9000
+export function pushToast({ message, kind = 'info', durationMs = kind === 'error' ? ERROR_DURATION_MS : DEFAULT_DURATION_MS, where = '' }) {
   const id = ++nextId
-  const toast = { id, message: String(message || ''), kind }
+  const toast = { id, message: String(message || ''), kind, where }
   toasts.push(toast)
   notify()
   if (durationMs > 0) {

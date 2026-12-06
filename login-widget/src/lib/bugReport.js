@@ -40,8 +40,13 @@ const PUBLISH_TIMEOUT_MS = 10_000
  * single-use throwaway key so a logged-OUT user can still report — the
  * relay gates on the tag, not the signer. Throws on signer failure, relay
  * reject, or 10s timeout — the modal surfaces the message inline.
+ *
+ * `anonymous` forces the throwaway key for a logged-in user too: a report
+ * opened from a "Report this" link beside an error names the npub in its
+ * text instead of asking the signer, which may be what just broke
+ * (BugReportModal, ported from OnlyBoosts 2026-12-06).
  */
-export async function publishBugReport(content) {
+export async function publishBugReport(content, { anonymous = false } = {}) {
   if (typeof content !== 'string' || !content.trim()) {
     throw new Error('Bug report is empty.')
   }
@@ -52,7 +57,7 @@ export async function publishBugReport(content) {
   ev.content = content
   ev.tags    = [['t', BUG_TAG], ['client', 'localbitcoiners']]
 
-  if (ndk?.signer) {
+  if (ndk?.signer && !anonymous) {
     await signWithTimeout(ev)
   } else {
     // Anonymous report — a fresh throwaway key, never persisted.

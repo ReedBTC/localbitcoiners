@@ -34,6 +34,7 @@
  * own.
  */
 import { Component } from 'react'
+import ReportLink from './ReportLink.jsx'
 
 export default class ModalErrorBoundary extends Component {
   constructor(props) {
@@ -41,8 +42,8 @@ export default class ModalErrorBoundary extends Component {
     this.state = { failed: false }
   }
 
-  static getDerivedStateFromError() {
-    return { failed: true }
+  static getDerivedStateFromError(error) {
+    return { failed: true, error }
   }
 
   componentDidCatch(error, info) {
@@ -66,6 +67,14 @@ export default class ModalErrorBoundary extends Component {
               If you had already pressed Boost, check your wallet before sending anything
               again. The payment may have gone through even though this screen didn’t
               finish.
+            </p>
+            {/* The one error that is never expected (ported from OnlyBoosts,
+                2026-12-06): the bug form has its own root, which this crash
+                did not take down. */}
+            <p className="text-[11px] text-[var(--muted,#6b5a3e)] text-center">
+              <ReportLink
+                message={`A screen stopped working (${this.props.label || 'modal'}): ${this.state.error?.message || this.state.error || 'render error'}`}
+                where={this.props.label || 'modal'} />
             </p>
             <button
               onClick={() => this.props.onClose?.()}

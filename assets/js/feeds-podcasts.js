@@ -35,6 +35,7 @@ import {
 import { stripBoilerplate } from '/assets/js/note-media.js'
 import { fromApiValue } from '/assets/js/value-block.js'
 import { buildActionBar, configureBoostActions } from '/assets/js/boost-actions.js'
+import { reportButton } from '/assets/js/bug-link.js'
 import { ensureLoginWidget } from '/assets/js/widget-loader.js'
 import { initialFeedParams, pickParam, publishFeedParams } from '/assets/js/feed-url.js'
 import {
@@ -92,6 +93,9 @@ function renderPlaceholder(list, title, body) {
     h('strong', { text: title }),
     document.createTextNode(body),
   ]))
+  // A failure placeholder ("Couldn’t load …") offers the report link (bug-link.js, 2026-12-06); an empty one does not.
+  const rb = /^Couldn[’']t load/.test(title) ? reportButton(`${title}. ${body || ''}`, 'Podcast Boosts feed') : null
+  if (rb) list.querySelector('.feed-placeholder')?.append(' ', rb)
 }
 
 // ── Formatting ───────────────────────────────────────────────────────
@@ -132,6 +136,10 @@ async function copyText(text) {
 }
 
 let toastTimer = null
+/* An error the site did not expect (a boost that could not start, splits
+   that could not load) carries a low-profile "Report this" (bug-link.js,
+   ported from OnlyBoosts 2026-12-06) and stays up longer, held while the
+   link is pointed at or focused. */
 function showToast(msg, isError = false) {
   let t = document.querySelector('.pcast-toast')
   if (!t) {
@@ -139,10 +147,19 @@ function showToast(msg, isError = false) {
     document.body.appendChild(t)
   }
   t.textContent = msg
+  const hide = () => { clearTimeout(toastTimer); t.classList.remove('is-visible') }
+  const report = isError ? reportButton(msg, 'Podcast Boosts feed') : null
+  if (report) {
+    t.append(' ', report)
+    report.addEventListener('click', hide)
+    report.addEventListener('pointerenter', () => clearTimeout(toastTimer))
+    report.addEventListener('focus', () => clearTimeout(toastTimer))
+    report.addEventListener('pointerleave', () => { clearTimeout(toastTimer); toastTimer = setTimeout(hide, 2000) })
+  }
   t.classList.toggle('is-error', !!isError)
   t.classList.add('is-visible')
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => t.classList.remove('is-visible'), 2200)
+  toastTimer = setTimeout(hide, report ? 6000 : 2200)
 }
 
 async function copyNpub(npub) {

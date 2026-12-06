@@ -49,6 +49,7 @@ import { uploadBlob } from '../lib/blossom.js'
 import { composeVoiceMessage, voiceClipHash, voiceFilename, VOICE_TEXT_MAX } from '../lib/voiceMessage.js'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
 import { createMentionMap, insertMention, mentionedPubkeys } from '../../../assets/js/mention-search.js'
+import ReportLink from './ReportLink.jsx'
 
 const MIN_SATS = 100
 const MAX_SATS = 5_000_000
@@ -934,7 +935,7 @@ export default function MultiLegBoostForm({
         </p>
       )}
 
-      {error && <p className="text-xs text-[var(--danger,#b3261e)]">{error}</p>}
+      {error && <p className="text-xs text-[var(--danger,#b3261e)]">{error}<ReportLink message={error} where={episodeMeta?.number ? `Ep. ${episodeMeta.number} boost` : 'Show boost'} /></p>}
 
       {prepareLabel && (
         <p className="text-xs text-[var(--brand-d,#d97b0e)] flex items-center gap-1.5">

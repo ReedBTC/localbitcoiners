@@ -179,7 +179,15 @@ let signerVerified = false
 // can no longer be honored (permanent restore failure, signer/account
 // mismatch). Mirrors api.logout()'s teardown plus a user-facing toast
 // and re-opens the login modal so the next step is obvious.
-function forceLogoutWithMessage(message) {
+// ⚠️ THE LOGIN MODAL OPENS BEHIND A TAP, NEVER ON PAGE LOAD (OnlyBoosts,
+// 2026-10-29, ported 2026-12-06; Reed there: "tone down the aggressiveness
+// on asking people to log in"; a phone that had dropped its signer session
+// was greeted by the modal on every open). The callers that reach this from
+// a gesture (a boost or a wallet unlock finding the session dead, a signer
+// on another account) keep `openLogin`; the ambient restore at boot passes
+// false, and the member sees a toast and the Log in pill, which is right
+// there in the nav.
+function forceLogoutWithMessage(message, { openLogin = true } = {}) {
   // HARD disconnect — not lockOnLogout. lockOnLogout is the "user
   // clicked Sign Out and might log back in as the same npub" path,
   // which deliberately preserves at-rest credentials. forceLogout
@@ -196,9 +204,9 @@ function forceLogoutWithMessage(message) {
   signerVerified = false
   setUser(null)
   if (message) {
-    try { pushToast({ kind: 'error', message }) } catch {}
+    try { pushToast({ kind: openLogin ? 'error' : 'info', message }) } catch {}
   }
-  setLoginOpen(true)
+  if (openLogin) setLoginOpen(true)
 }
 
 // On-demand restore. Called when a user-initiated action (boost, wallet
@@ -288,7 +296,7 @@ function handleWalletGateFailure(retryAction) {
     const msg = status.rememberedKind === 'nwc'
       ? 'Couldn\'t unlock your saved wallet connection — tap Boost to try again.'
       : 'Your wallet extension didn\'t respond — check that it\'s unlocked, then tap Boost to try again.'
-    try { pushToast({ kind: 'error', message: msg }) } catch {}
+    try { pushToast({ kind: 'error', message: msg, where: 'Boost: wallet' }) } catch {}
     return
   }
   setPendingAction(retryAction)
@@ -645,7 +653,7 @@ function MeetupModalHost() {
 
 // ── Bug-report modal host ────────────────────────────────────────────────
 const bugReportListeners = new Set()
-let bugReportState = null   // {} when open, null when closed
+let bugReportState = null   // {} or { message, where } when open, null when closed
 function setBugReportState(v) {
   bugReportState = v || null
   for (const fn of bugReportListeners) {
@@ -664,10 +672,18 @@ function BugReportHost() {
   }, [])
   if (!state) return null
   return createPortal(
-    <div className="lb-w"><BugReportModal user={realUser} onClose={() => setBugReportState(null)} /></div>,
+    <div className="lb-w"><BugReportModal user={realUser} context={state.message ? state : null} onClose={() => setBugReportState(null)} /></div>,
     document.body,
   )
 }
+/* A "Report this" link inside the widget (components/ReportLink.jsx) asks
+   for the form by event, so no component imports this file. */
+try {
+  window.addEventListener('lb:bug-report', (e) => {
+    const d = e?.detail || {}
+    setBugReportState(d.message ? { message: String(d.message), where: String(d.where || '') } : {})
+  })
+} catch {}
 
 // ── Identity slot host ───────────────────────────────────────────────────
 // Mounted into #lb-identity-slot. Reads user state + NWC state and
@@ -782,16 +798,19 @@ const api = {
           // 'transient' → keep the stub; a later action will retry via
           //               ensureRealRestore (capped to avoid loops) and
           //               eventually force re-auth if it never lands
-          // 'permanent' → saved record is structurally bad; clear it
-          //               and surface the login modal so the user
-          //               isn't stuck staring at a phantom identity
+          // 'permanent' → saved record is unusable; clear it so the
+          //               user isn't left with a phantom identity, say
+          //               so in a toast, and OPEN NO MODAL: nobody
+          //               asked to log in, and the Log in pill is in
+          //               the nav when they need it (OnlyBoosts'
+          //               2026-10-29 fix, ported 2026-12-06)
           if (result?.kind === 'ok' && result.user) {
             setUser(result.user)
             // Pre-warm wallet — see the equivalent call in
             // ensureRealRestore for the rationale.
             wallet.prewarm(result.user).catch(() => {})
           } else if (result?.kind === 'permanent') {
-            forceLogoutWithMessage('Saved session was invalid — please sign in again.')
+            forceLogoutWithMessage('Your login ended. Use Log in at the top when you need it.', { openLogin: false })
           }
           consumePendingAction()
         })
@@ -1163,7 +1182,7 @@ const api = {
       const msg = status.rememberedKind === 'nwc'
         ? 'Couldn\'t unlock your saved wallet connection. Press Boost to try again.'
         : 'Your wallet extension didn\'t respond. Check that it\'s unlocked, then press Boost again.'
-      try { pushToast({ kind: 'error', message: msg }) } catch {}
+      try { pushToast({ kind: 'error', message: msg, where: 'Boost: wallet' }) } catch {}
       return false
     }
     api.openWalletConnect()
@@ -1221,9 +1240,12 @@ const api = {
    * can't log in (e.g. the bug IS the login) still needs to report it.
    * The modal signs with the user's key if logged in (attributed), else
    * with a throwaway key (anonymous) + an optional npub for follow-up.
+   * `ctx` ({ message, where }) is the error a "Report this" link beside it
+   * passes (assets/js/bug-link.js, ported from OnlyBoosts 2026-12-06); the
+   * More menu's link passes none.
    */
-  openBugReport() {
-    setBugReportState({})
+  openBugReport(ctx) {
+    setBugReportState(ctx && ctx.message ? { message: String(ctx.message), where: String(ctx.where || '') } : {})
   },
 
   /** Wallet status snapshot for consumers that want to render wallet
