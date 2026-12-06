@@ -68,7 +68,7 @@ import { formatEpisodeComment } from './episodeData.js'
 import { shouldPublishMetadata, resolveNodeRecipients } from './recipientOverrides.js'
 import { isCleanPaymentDecline } from './utils.js'
 import { walletCanKeysend, noteKeysendUnsupported, nodePubkeyOf } from './keysendLookup.js'
-import { buildBoostagram, toTlvHex, toWeblnRecords, randomPreimageHex } from './externalBoostagram.js'
+import { buildBoostagram, toTlvHex, toWeblnRecords, randomPreimageHex, SHOW_KEYSEND_MESSAGE_BYTES } from './externalBoostagram.js'
 import { keysendPaymentHash } from './paymentLookup.js'
 import { confirmLegSettled } from './externalBoost.js'
 import { FEED_GUID } from './boostagram.js'
@@ -243,6 +243,7 @@ async function payNodeLegViaKeysend({ leg, update, baseResult, wallet, episodeMe
     url: epNum ? `https://localbitcoiners.com/ep${epNum.padStart(3, '0')}` : (pageUrl || 'https://localbitcoiners.com'),
     recipientName: leg.recipient.name || '',
     boostUuid: boostSession || '',
+    messageBytes: SHOW_KEYSEND_MESSAGE_BYTES,
   })
   const preimage = randomPreimageHex()
   let hash = null

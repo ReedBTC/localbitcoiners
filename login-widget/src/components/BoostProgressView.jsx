@@ -92,6 +92,9 @@ export default function BoostProgressView({
   phase,          // 'sending' | 'done'
   onDone,
   onRetryLeg,     // (legIndex) => retry just that leg, in place
+  // { url, filename } when the boost carried a voice message: the done screen
+  // offers the booster a copy of what they sent (Reed's ask, 2026-11-28).
+  voiceCopy = null,
 }) {
   const totalWeight = recipients.reduce((acc, r) => acc + (r?.splitWeight || 0), 0) || 1
   const total = recipients.length
@@ -280,6 +283,16 @@ export default function BoostProgressView({
           )
         })}
       </ul>
+
+      {done && voiceCopy?.url && (
+        <a
+          href={voiceCopy.url}
+          download={voiceCopy.filename}
+          className="shrink-0 w-full py-2.5 no-underline rounded-lg border border-[var(--modal-line,#d4c4a0)] bg-[var(--modal-field,#fffdf7)] hover:border-[var(--brand,#f7931a)] text-center text-sm text-[var(--ink,#2d2010)] transition-colors"
+        >
+          Save a copy of your voice message
+        </a>
+      )}
 
       {done && (
         <button

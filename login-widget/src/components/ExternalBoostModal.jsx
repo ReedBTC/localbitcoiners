@@ -39,19 +39,24 @@
  * leg shape / skipped legs / keysend-uncertain retry rules stay independent.
  */
 
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { lockBodyScroll, unlockBodyScroll } from '../lib/scrollLock.js'
 import { useModalTransition } from '../lib/useModalTransition.js'
 import { isSafeUrl } from '../lib/utils.js'
 import * as wallet from '../lib/wallet.js'
 import { payExternalBoost, distributeSats, STATUS, confirmLegSettled, legIsCheckable } from '../lib/externalBoost.js'
-import { buildExternalNoteTemplate, buildDonationNoteTemplate, sanitizeSenderName, MAX_MESSAGE_CHARS, MAX_SENDER_NAME_CHARS } from '../lib/externalBoostagram.js'
+import { buildExternalNoteTemplate, buildDonationNoteTemplate, sanitizeSenderName, MAX_MESSAGE_BYTES, MAX_SENDER_NAME_CHARS } from '../lib/externalBoostagram.js'
 import { signKindOneShareWithUser, publishSignedKindOne, fetchLnurlMeta } from '../lib/boostagram.js'
 import { signKindOneWithSite } from '../lib/siteSign.js'
 import { setBoostModalProgressVisible } from '../lib/boostModalSignal.js'
 import { fireConfetti } from '../lib/confetti.js'
 import ConfirmLeaveOverlay from './ConfirmLeaveOverlay.jsx'
 import LoginButton from './LoginButton.jsx'
+import MentionAutocomplete from './MentionAutocomplete.jsx'
+import GifPicker from './GifPicker.jsx'
+import { withGif } from '../lib/gif.js'
+import { createMentionMap, insertMention, mentionedPubkeys, fitEdit, wellFormed, boostagramBytes } from '../../../assets/js/mention-search.js'
+import ReportLink from './ReportLink.jsx'
 
 // ⚠️ WHAT A BOOST IS "FROM" WHEN NOBODY TYPED ANYTHING. It fills the
 // boostagram's `sender_name` only — the field a podcaster's Helipad prints —
@@ -296,6 +301,134 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
 
   const [amount, setAmount] = useState('')
   const [message, setMessage] = useState('')
+  /**
+   * @mentions (OnlyBoosts' rule, ported with their mentions 2026-12-06). The
+   * field shows `@name`; the boostagram, the LNURL comment and the note carry
+   * `nostr:npub1…`, the NIP-27 form Helipad and every Nostr client render as a
+   * mention. `mentionMapRef` holds the labels picked from the menu and
+   * `expandedMessage` is the only form of the message anything below this
+   * reads: the TLV, the note template, the presign, the repay and the counter.
+   *
+   * ⚠️ THE CAP IS MEASURED ON THE EXPANDED TEXT, IN BYTES AS THE RECORD
+   * CARRIES THEM (`boostagramBytes`). MAX_MESSAGE_BYTES (200) is the
+   * boostagram's limit (the keysend onion counts bytes, so an emoji is 4 and
+   * a line break or a quote 2) and a mention is 69 of it (`nostr:` + the
+   * npub),
+   * so the field's own length is not the number that matters: `onChange`
+   * refuses an edit whose expansion would not fit (a deletion is always
+   * accepted), and a pick that would not fit is declined with a line under the
+   * field, since a mention cut mid-npub names nobody. `maxLength` stays on the
+   * field as an outer bound only (the expansion is never shorter than the
+   * field), so a long paste is still trimmed to the cap as it always was.
+   *
+   * `mentionPubkeys` become `p` tags on the DONOR route only; the bot route's
+   * note is signed by the show key and the oracle refuses `p`.
+   */
+  const mentionMapRef = useRef(null)
+  if (!mentionMapRef.current) mentionMapRef.current = createMentionMap()
+  const messageRef = useRef(null)
+  const [caret, setCaret] = useState(0)
+  const [mentionNotice, setMentionNotice] = useState('')
+  /**
+   * The GIF picked for this boost (`GifPicker.jsx`, OnlyBoosts' feature,
+   * ported 2026-12-06), or null.
+   *
+   * ⚠️ IT IS PART OF THE MESSAGE, NOT A FIELD BESIDE IT. `withGif` puts its
+   * link on a line of its own after the words, and that one string is still
+   * `expandedMessage`, the only form anything below reads: the show's app
+   * receives the link in the boostagram, the LNURL comment carries it whole or
+   * not at all, and the note puts it on its own line under the quoted words
+   * (`splitGif` in the builders). The link counts toward the 200 like every
+   * other character: a pick that does not fit is declined, and nothing is
+   * shortened to make room for it. The object is kept only for the preview
+   * under the field; no `imeta` is written.
+   */
+  const [gif, setGif] = useState(null)
+  const [gifOpen, setGifOpen] = useState(false)
+  const gifButtonRef = useRef(null)
+  // Through `wellFormed`: no half of an emoji ever reaches a payment or a note.
+  const expandedMessage = useMemo(() => wellFormed(withGif(mentionMapRef.current.expand(message), gif?.url)), [message, gif])
+  // What the link costs out of the cap: its own characters, and the line
+  // break when there are words above it.
+  const gifChars = gif ? boostagramBytes(expandedMessage) - boostagramBytes(withGif(mentionMapRef.current.expand(message), '')) : 0
+  const mentionPubkeys = useMemo(() => mentionedPubkeys(expandedMessage), [expandedMessage])
+  // Set at the press (startPay); declared here, before the handlers below
+  // read it.
+  const payStartedRef = useRef(false)
+  /**
+   * ⚠️ THE MESSAGE IS FIXED AT THE PRESS (the Coordinator's review,
+   * 2026-12-06). The form stays on screen through the pre-sign prompt, and a
+   * GIF picked or a word typed there used to reach the note a later press
+   * publishes (and a re-pay) while the payment had carried the message
+   * without it. `sentRef` is the message and its mentions as the payment
+   * sent them, and every read after the press takes it; `paying` locks the
+   * field, the GIF button and the GIF's removal until the press ends, and
+   * Anon, the From name and the no-note box with them (the second review):
+   * changed during the pre-sign prompt, they made the published note say
+   * something other than the payment had (a donor-signed note after Anon, a
+   * bot note naming someone the TLV did not).
+   */
+  const [paying, setPaying] = useState(false)
+  const sentRef = useRef(null)
+  const sentMessage = () => sentRef.current?.message ?? expandedMessage.trim()
+  const sentMentions = () => sentRef.current?.mentionPubkeys ?? mentionPubkeys
+  // A deletion is always taken; an insertion that does not fit is cut to fit,
+  // with a line saying so (`fitEdit`).
+  function onMessageChange(e) {
+    const ta = e.target
+    setCaret(ta.selectionStart)
+    const fit = fitEdit(message, ta.value, MAX_MESSAGE_BYTES, (t) => boostagramBytes(withGif(mentionMapRef.current.expand(t), gif?.url)))
+    if (!fit) {
+      setMentionNotice(`The message is at its limit of ${MAX_MESSAGE_BYTES}; an emoji counts as 4.`)
+      return
+    }
+    setMessage(fit.text)
+    setMentionNotice(fit.cut ? `Cut to fit: the message takes up to ${MAX_MESSAGE_BYTES}; an emoji counts as 4.` : '')
+    if (fit.caret != null) {
+      requestAnimationFrame(() => messageRef.current?.setSelectionRange(fit.caret, fit.caret))
+      setCaret(fit.caret)
+    }
+  }
+  const isMentionPicked = useCallback((label) => mentionMapRef.current.has(label), [])
+  const onMentionPick = useCallback((profile, range) => {
+    if (payStartedRef.current) return
+    const map = mentionMapRef.current
+    // On trial until it fits: a declined pick must leave no label in the map
+    // (createMentionMap), or a later `@name` typed by hand becomes a mention.
+    const { label, expand } = map.trial(profile)
+    const { text, caret: nextCaret } = insertMention(message, range, label)
+    if (boostagramBytes(withGif(expand(text), gif?.url)) > MAX_MESSAGE_BYTES) {
+      // `nostr:` + a 63-character npub, which is what the wire carries.
+      setMentionNotice(`No room for @${label}: a mention takes 69 of the ${MAX_MESSAGE_BYTES}.`)
+      return
+    }
+    map.label(profile)
+    setMessage(text)
+    setCaret(nextCaret)
+    setMentionNotice('')
+    requestAnimationFrame(() => {
+      const ta = messageRef.current
+      if (ta) { ta.focus(); ta.setSelectionRange(nextCaret, nextCaret) }
+    })
+  }, [message, gif])
+  // Focus goes back to the button the picker was opened from, on a pick and
+  // on a cancel alike; the form under the picker is inert until then.
+  function closeGifPicker() {
+    setGifOpen(false)
+    requestAnimationFrame(() => gifButtonRef.current?.focus())
+  }
+  function onGifPick(picked) {
+    if (payStartedRef.current) { closeGifPicker(); return }
+    const words = mentionMapRef.current.expand(message)
+    const whole = boostagramBytes(withGif(words, picked.url))
+    if (whole > MAX_MESSAGE_BYTES) {
+      setMentionNotice(`No room for that GIF: its link takes ${whole - boostagramBytes(withGif(words, ''))} of the ${MAX_MESSAGE_BYTES}. Shorten the message and pick it again.`)
+    } else {
+      setGif(picked)
+      setMentionNotice('')
+    }
+    closeGifPicker()
+  }
   const [anonymous, setAnonymous] = useState(false)
   // The signed-out identity route: a name, or nothing. Held raw so the field
   // behaves like a field; every read of it goes through `typedName`.
@@ -591,8 +724,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
    */
   function noteTemplate(args) {
     if (donation) {
-      const { paidSats, message: msg, senderName } = args
-      return buildDonationNoteTemplate({ paidSats, message: msg, senderName })
+      const { paidSats, message: msg, senderName, mentionPubkeys: mentioned } = args
+      return buildDonationNoteTemplate({ paidSats, message: msg, senderName, mentionPubkeys: mentioned })
     }
     return buildExternalNoteTemplate(args)
   }
@@ -626,7 +759,10 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         paidSats,
         legsPaid: paidCount,
         legsTotal: activeCount,
-        message: message.trim(),
+        message: sentMessage(),
+        // ⚠️ DONOR ROUTE ONLY. The oracle refuses `p` (see mentionTags in
+        // externalBoostagram.js); on the bot route the mention is text alone.
+        mentionPubkeys: noteRoute === 'donor' ? sentMentions() : [],
         // ⚠️ BOT ROUTE ONLY, and it is a line of prose rather than any kind of
         // claim (D15). A donor-signed note is already from the donor, so a
         // "From" line on it would be the author naming themselves in the third
@@ -762,7 +898,6 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
    * second modal over the first. What resumes the boost is this component's
    * own `wallet.onChange` subscription seeing a wallet arrive.
    */
-  const payStartedRef = useRef(false)
   const [awaitingWallet, setAwaitingWallet] = useState(false)
 
   async function handleBoost() {
@@ -821,7 +956,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         // nothing fell short, so it must carry no shortfall line.
         legsPaid: projected,
         legsTotal: projected,
-        message: message.trim(),
+        message: sentMessage(),
+        mentionPubkeys: sentMentions(),   // presignNote runs on the donor route alone
         senderName: '',
         showTitle: episode?.showTitle,
         episodeTitle: episode?.episodeTitle,
@@ -841,6 +977,9 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
     if (payStartedRef.current) return
     payStartedRef.current = true
     setAwaitingWallet(false)
+    sentRef.current = { message: expandedMessage.trim(), mentionPubkeys }
+    setPaying(true)
+    setGifOpen(false)
 
     // ⚠️ BEFORE THE PAYMENT, AND AWAITED. Two prompts back to back is the
     // checkout shape a donor expects; a signer prompt arriving after the sats
@@ -858,7 +997,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         recipients,
         totalWeight,
         totalSats: sats,
-        message: message.trim(),
+        message: sentMessage(),
         senderName: wireSenderName,
         senderPubkey: wireSenderPubkey,
         meta: {
@@ -881,6 +1020,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
       setError(e?.message || 'Boost failed to start')
       setPhase('form')
       payStartedRef.current = false
+      sentRef.current = null
+      setPaying(false)
       return
     }
     if (cancelledRef.current) return
@@ -890,14 +1031,19 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   // The resume. Keyed on the wallet actually being connected rather than on
   // whatever `onRequestWallet` reported, so a connection made in the modal, an
   // at-rest unlock and a wallet connected in another tab all land the same way.
+  //
+  // ⚠️ THE GIF PICKER CALLS IT OFF, as on the show form: the press that asked
+  // for the wallet was for the message before the person changed it.
   useEffect(() => {
-    if (!awaitingWallet || !walletStatus.connected) return
+    if (!awaitingWallet) return
+    if (gifOpen) { setAwaitingWallet(false); return }
+    if (!walletStatus.connected) return
     if (phase !== 'form' || payStartedRef.current) return
     const sats = parseInt(amount, 10)
     if (!Number.isFinite(sats) || sats < MIN_SATS || sats > MAX_SATS) { setAwaitingWallet(false); return }
     startPay(sats)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [awaitingWallet, walletStatus.connected, phase])
+  }, [awaitingWallet, walletStatus.connected, phase, gifOpen])
 
   /**
    * Re-pay a leg. ⚠️ FAILED ONLY — see canRepayLeg. There is deliberately no
@@ -919,7 +1065,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         recipients: [recipient],
         totalWeight: recipient.splitWeight || 1,
         totalSats: leg.sats || 0,
-        message: message.trim(),
+        message: sentMessage(),
         senderName: wireSenderName,
         senderPubkey: wireSenderPubkey,
         meta: {
@@ -981,6 +1127,9 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         noteHint: '',
       }
   const headerTitle = copy.header
+  // The picker belongs to the form and to nothing after it: once a payment
+  // starts the message is spent, and the card must never sit inert under it.
+  const pickingGif = gifOpen && hasValue && phase === 'form'
   const allPaid = phase === 'done' && activeCount > 0 && paidCount === activeCount
 
   // ⚠️ THE SUMMARY MUST NOT TELL THE DONOR TO RE-SEND A LEG WE CANNOT PROVE
@@ -1007,13 +1156,17 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
     <>
       <div className={`fixed inset-0 bg-[var(--scrim,rgba(45,32,16,0.62))] z-[70] transition-opacity duration-200 ${visible ? 'opacity-100' : 'opacity-0'}`} aria-hidden="true" />
       <div className="fixed inset-0 z-[71] flex items-center justify-center p-3 sm:p-4 overflow-hidden" role="dialog" aria-label={headerTitle}>
-        <div className={`relative bg-[var(--modal-bg,#fbf6ea)] border border-[var(--modal-line,#d4c4a0)] rounded-lg w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col shadow-[0_24px_60px_-12px_rgba(11,58,82,0.28),0_0_0_1px_rgba(11,58,82,0.06)] transition-[opacity,transform] duration-200 ${visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}`}>
-          <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-[var(--modal-line,#d4c4a0)] shrink-0">
+        <div className={`relative bg-[var(--modal-bg,#fbf6ea)] border border-[var(--modal-line,#d4c4a0)] rounded-lg w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col shadow-[0_24px_60px_-12px_rgba(11,58,82,0.28),0_0_0_1px_rgba(11,58,82,0.06)] transition-[opacity,transform] duration-200 ${visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'} ${pickingGif ? 'min-h-[min(36rem,calc(100dvh-1.5rem))]' : ''}`}>
+          {/* `inert` on the two halves of the form while the GIF picker lies
+              over them: nothing under it takes a tab stop, a tap or a screen
+              reader's cursor. An empty string, because React 18 drops a
+              boolean on an attribute it does not know. */}
+          <div inert={pickingGif ? '' : undefined} className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-[var(--modal-line,#d4c4a0)] shrink-0">
             <h2 className="text-base font-semibold text-[var(--ink,#2d2010)] font-[family-name:var(--font-display,'Playfair_Display',Georgia,serif)]">{headerTitle}</h2>
             <button onClick={guardedClose} className="text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] transition-colors text-lg leading-none" aria-label="Close">✕</button>
           </div>
 
-          <div className="px-4 sm:px-6 py-5 space-y-4 flex-1 min-h-0 overflow-y-auto">
+          <div inert={pickingGif ? '' : undefined} className="px-4 sm:px-6 py-5 space-y-4 flex-1 min-h-0 overflow-y-auto">
             {copy.subject && (
               <div className="text-xs text-[var(--muted,#6b5a3e)] leading-snug">
                 <span className="font-semibold text-[var(--ink,#2d2010)]">{copy.subject}</span>
@@ -1082,13 +1235,13 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                 <div>
                   <label className="block text-xs text-[var(--muted,#6b5a3e)] mb-1.5">Boost as</label>
                   <div className="flex gap-2 text-xs">
-                    <button onClick={() => setAnonymous(false)} aria-pressed={!anonymous}
-                      className={`flex-1 flex items-center justify-center gap-1.5 py-3 px-3 rounded-md border transition-colors ${!anonymous ? 'bg-[var(--brand-tint,rgba(247,147,26,0.14))] border-[var(--brand,#f7931a)] text-[var(--brand-dd,#a85500)] font-semibold' : 'bg-[var(--modal-field,#fffdf7)] border-[var(--modal-line,#d4c4a0)] text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)]'}`}>
+                    <button onClick={() => setAnonymous(false)} aria-pressed={!anonymous} disabled={paying}
+                      className={`disabled:opacity-60 disabled:cursor-not-allowed flex-1 flex items-center justify-center gap-1.5 py-3 px-3 rounded-md border transition-colors ${!anonymous ? 'bg-[var(--brand-tint,rgba(247,147,26,0.14))] border-[var(--brand,#f7931a)] text-[var(--brand-dd,#a85500)] font-semibold' : 'bg-[var(--modal-field,#fffdf7)] border-[var(--modal-line,#d4c4a0)] text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)]'}`}>
                       {profile?.image && isSafeUrl(profile.image) && <img src={profile.image} alt="" className="w-4 h-4 rounded-full object-cover" onError={(e) => { e.target.style.display = 'none' }} />}
                       <span className="truncate max-w-[140px]">{profile?.displayName || profile?.name || 'Your npub'}</span>
                     </button>
-                    <button onClick={() => setAnonymous(true)} aria-pressed={anonymous}
-                      className={`flex-1 py-3 px-3 rounded-md border transition-colors ${anonymous ? 'bg-[var(--brand-tint,rgba(247,147,26,0.14))] border-[var(--brand,#f7931a)] text-[var(--brand-dd,#a85500)] font-semibold' : 'bg-[var(--modal-field,#fffdf7)] border-[var(--modal-line,#d4c4a0)] text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)]'}`}>Anon</button>
+                    <button onClick={() => setAnonymous(true)} aria-pressed={anonymous} disabled={paying}
+                      className={`disabled:opacity-60 disabled:cursor-not-allowed flex-1 py-3 px-3 rounded-md border transition-colors ${anonymous ? 'bg-[var(--brand-tint,rgba(247,147,26,0.14))] border-[var(--brand,#f7931a)] text-[var(--brand-dd,#a85500)] font-semibold' : 'bg-[var(--modal-field,#fffdf7)] border-[var(--modal-line,#d4c4a0)] text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)]'}`}>Anon</button>
                   </div>
                 </div>
                 )}
@@ -1131,6 +1284,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                       type="text"
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value.slice(0, MAX_SENDER_NAME_CHARS))}
+                      readOnly={paying}
                       maxLength={MAX_SENDER_NAME_CHARS}
                       autoComplete="off"
                       autoCorrect="off"
@@ -1157,10 +1311,40 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
 
                 <div>
                   <label className="block text-xs text-[var(--muted,#6b5a3e)] mb-1.5">Message (optional)</label>
-                  <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, MAX_MESSAGE_CHARS))} rows={3} maxLength={MAX_MESSAGE_CHARS}
-                    className="w-full bg-[var(--modal-field,#fffdf7)] border border-[var(--modal-line,#d4c4a0)] rounded-lg px-3 py-2 text-sm text-[var(--ink,#2d2010)] focus:outline-none focus:border-[var(--brand,#f7931a)] focus:ring-2 focus:ring-[var(--brand-ring,rgba(247,147,26,0.35))] resize-none leading-relaxed"
-                    placeholder="Say something to the show (rides along with the boost)" />
-                  <p className="mt-1 text-[10px] text-[var(--muted,#6b5a3e)] text-right">{message.length}/{MAX_MESSAGE_CHARS}</p>
+                  {/* `relative` is the menu's anchor. The counter reads the
+                      EXPANDED length: it is the boostagram's own figure, and
+                      `@name` in the field is a 69-character URI on the wire. */}
+                  <div className="relative">
+                    <textarea ref={messageRef} value={message} onChange={onMessageChange} readOnly={paying}
+                      onClick={(e) => setCaret(e.target.selectionStart)}
+                      onKeyUp={(e) => { if (/^Arrow|^Home$|^End$/.test(e.key)) setCaret(e.target.selectionStart) }}
+                      rows={3} maxLength={MAX_MESSAGE_BYTES}
+                      className="block w-full bg-[var(--modal-field,#fffdf7)] border border-[var(--modal-line,#d4c4a0)] rounded-lg px-3 py-2 text-sm text-[var(--ink,#2d2010)] focus:outline-none focus:border-[var(--brand,#f7931a)] focus:ring-2 focus:ring-[var(--brand-ring,rgba(247,147,26,0.35))] resize-none leading-relaxed"
+                      placeholder="Say something to the show (rides along with the boost). Type @ to mention someone." />
+                    <MentionAutocomplete textareaRef={messageRef} value={message} caret={caret} onPick={onMentionPick} isPicked={isMentionPicked} />
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-3">
+                    <div className="min-w-0 flex items-baseline gap-2">
+                      <button ref={gifButtonRef} type="button" onClick={() => setGifOpen(true)} disabled={paying} aria-label={gif ? 'Change the GIF' : 'Add a GIF'}
+                        className="disabled:opacity-40 disabled:cursor-not-allowed shrink-0 px-2 py-0.5 rounded-md border border-[var(--modal-line,#d4c4a0)] text-[11px] font-semibold tracking-wide text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)] transition-colors">GIF</button>
+                      <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice}</p>
+                    </div>
+                    <p className="text-[10px] text-[var(--muted,#6b5a3e)] text-right shrink-0">{boostagramBytes(expandedMessage)}/{MAX_MESSAGE_BYTES}</p>
+                  </div>
+                  {/* One animated <img>, the small preview and never the
+                      original file (often megabytes). The grid's rule against
+                      animated images is about hundreds of them. */}
+                  {gif && (
+                    <div className="mt-2 flex items-center gap-3">
+                      <img src={gif.animated || gif.still || gif.url} alt={gif.title || 'The GIF you picked'}
+                        className="h-20 w-auto max-w-[9rem] rounded-lg object-cover bg-[var(--modal-inset,#f1e8d2)]" />
+                      <div className="min-w-0 text-[11px] text-[var(--muted,#6b5a3e)] leading-snug">
+                        <p>The GIF is sent as a link at the end of your message and takes {gifChars} of the {MAX_MESSAGE_BYTES}.</p>
+                        <button type="button" onClick={() => { setGif(null); setMentionNotice('') }} disabled={paying}
+                          className="disabled:opacity-40 mt-1 underline text-[var(--brand-d,#d97b0e)] hover:text-[var(--ink,#2d2010)]">Remove the GIF</button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* ⚠️ THE LABEL CARRIES ITS OWN SCOPE, and a bare "Boost
@@ -1178,6 +1362,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                   <input
                     type="checkbox"
                     checked={noNote}
+                    disabled={paying}
                     onChange={(e) => setNoNote(e.target.checked)}
                     className="mt-0.5 w-3.5 h-3.5 shrink-0 accent-[var(--brand,#f7931a)]" />
                   <span className="min-w-0">
@@ -1190,7 +1375,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                   </span>
                 </label>
 
-                {error && <p className="text-xs text-[var(--danger,#b3261e)]">{error}</p>}
+                {error && <p className="text-xs text-[var(--danger,#b3261e)]">{error}<ReportLink message={error} where="Podcast boost" /></p>}
 
                 <button onClick={handleBoost}
                   className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-lg bg-[var(--brand-dd,#a85500)] hover:bg-[var(--brand-ddd,#8a4500)] text-sm font-medium text-white transition-colors">
@@ -1357,7 +1542,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                             why the offer is another attempt at the note rather
                             than anything that looks like unwinding a payment. */}
                         {shareState === 'error' && shareError && (
-                          <p className="text-[11px] text-[var(--danger,#b3261e)] leading-snug">{shareError}</p>
+                          <p className="text-[11px] text-[var(--danger,#b3261e)] leading-snug">{shareError}<ReportLink message={shareError} where="Podcast boost note" /></p>
                         )}
                         <button onClick={handleShare} disabled={shareState === 'signing'}
                           className="w-full py-2 rounded-lg bg-[var(--brand-dd,#a85500)] hover:bg-[var(--brand-ddd,#8a4500)] disabled:bg-[var(--modal-inset,#f1e8d2)] disabled:text-[var(--muted,#6b5a3e)] text-xs font-medium text-white transition-colors">
@@ -1388,6 +1573,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
           {confirmLeave && progressActive && (
             <ConfirmLeaveOverlay paid={paidCount} total={activeCount || recipients.length} onStay={() => setConfirmLeave(false)} onLeave={requestClose} />
           )}
+          {pickingGif && <GifPicker onPick={onGifPick} onClose={closeGifPicker} />}
         </div>
       </div>
     </>

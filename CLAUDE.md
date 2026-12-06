@@ -39,9 +39,12 @@ The boost flow was ported back from the OnlyBoosts fork in 2026-08 (merge
 - **Every widget change ends the same way**: `cd login-widget && npm run build`
   (three vite targets, including the edge signer
   `functions/_shared/nostr-sign.js`), bump `VERSION` in `sw.js`, commit the
-  rebuilt bundle, then run the five test scripts from the repo root:
+  rebuilt bundle, then run the eight test scripts from the repo root:
   `node scripts/test-sign-boost.mjs`, `test-boost-modal-render.mjs`,
-  `test-keysend-upgrade.mjs`, `test-boostbox.mjs`, `test-payment-lookup.mjs`.
+  `test-keysend-upgrade.mjs`, `test-boostbox.mjs`, `test-payment-lookup.mjs`,
+  `test-voice-message.mjs`, `test-session-secret.mjs`, `test-bug-report.mjs`
+  (the last two also check the built bundle, so they are red until it is
+  rebuilt).
   They prove shapes, not rendering — after a structural change, open a modal
   in a browser.
 - **`assets/css/theme.css` and the widget's `var()` fallbacks are mirrors.**
@@ -89,6 +92,90 @@ runner (`payAllLegs.js`) restates the keysend leg rather than importing it:
   NWC and WebLN) pay what it returns and fail cleanly before any wallet is
   asked when it returns null. `leg.recipient.address` stays as published.
   `test-keysend-upgrade.mjs` scans the call sites.
+
+## A phone stays logged in, and the login modal opens behind a tap (lb-session-report, 2026-12-06)
+
+Ported from OnlyBoosts (their 059d1ab0, 2026-10-29). A NIP-46 login (Amber,
+nsec.app, a bunker) kept its client secret in sessionStorage alone, so a
+phone evicting the tab, or an installed PWA being reopened, left the record
+without its secret: the page-load restore answered `permanent`, and
+`forceLogoutWithMessage` logged the member out, wiped their saved wallet
+connection (it is a hard disconnect) and opened the login modal unasked.
+Things that fail silently if missed:
+
+- **The secret has an at-rest copy** (`login-widget/src/lib/secretAtRest.js`):
+  AES-GCM under a non-extractable WebCrypto key held in IndexedDB
+  (`lb_keys`), the ciphertext in localStorage (`lb_nostr_nip46_secret_v1`).
+  `saveSession` writes it, `clearSession` drops it, and `restoreSession` reads
+  it only when the tab's copy is gone, re-seeding sessionStorage. A session
+  saved before this change is wrapped on its next restore, after the record's
+  checks pass. A write lands only if no logout or newer login came since it
+  began (a generation counter, and `isSavedNip46` read from localStorage so
+  another tab's logout counts), and `readSecret` THROWS when it could not
+  look (IndexedDB or WebCrypto failing), which the restore answers
+  `transient`: a passing iOS failure must not read as "no copy" and get a
+  good copy deleted by the logout that follows. A dump of either store is useless alone; a script live on the
+  origin can unwrap it, which was already true of the sessionStorage copy.
+  An extension login never had the problem, and an nsec login is still never
+  persisted.
+- **The login modal opens behind a tap, never on page load.**
+  `forceLogoutWithMessage` takes `openLogin`; the boot path's `permanent`
+  branch passes `false` and shows an info toast ("Your login ended. Use Log
+  in at the top when you need it."). The gesture-backed callers
+  (`ensureRealRestore`, `ensureSignerVerified`) still open it.
+- **The wrapping key is generated before its IndexedDB transaction opens.**
+  Awaiting WebCrypto inside the transaction can let it commit early (Safari
+  is not promised to tolerate it). `test-session-secret.mjs` holds the codec,
+  this ordering, the wiring and the boot path.
+
+## "Report this" beside an unexpected error (lb-session-report, 2026-12-06)
+
+Ported from OnlyBoosts (their 03b4b713, 6ac384da, 83b71887). An error the
+site did not expect carries a small, dimmed, underlined "Report this"
+(`.lb-report` in `theme.css`) that opens the More menu's bug form with the
+error, where it appeared, the site version and the recent site log filled
+in. The person reads and edits all of it; nothing is sent until they press
+Send. Things that fail silently if missed:
+
+- **`isReportable` in `assets/js/bug-link.js` is the one rule**: a list of
+  EXPECTED shapes (declined or cancelled, short of sats, an amount out of
+  range, no wallet yet, a blocked microphone, a typed key that does not
+  parse, and so on); anything else is reportable. A new expected outcome goes
+  in that list, never in a call site. A server's own reason text can make an
+  error read as expected ("rejected" in it is enough).
+- **⚠️ REPORTS ARE PUBLIC** (a note on `relay.mynostr.app`, an issue on the
+  public repository), so every captured string goes through `scrubForReport`:
+  wallet connection strings in every spelling (`nostrwalletconnect://`,
+  percent-encoded), signer links, `nsec`/`ncryptsec`, invoices, LNURLs, a
+  Blossom `Nostr …` authorisation, any run of 64+ hex, recovery-phrase word
+  lists (lower case, Title Case or capitals, one case per run), labelled
+  secrets (`clientSecret`, `privateKey`, `preimage`, …), the name of an email
+  or Lightning address (the domain stays) and IPv4/IPv6 addresses. The text
+  is percent-decoded twice first, so an encoded signer link inside another
+  URL is caught whole (the Coordinator's blocker, 2026-12-06). The bug
+  watcher redacts nsec again; this is the first line. A new secret shape
+  goes there with a case in `test-bug-report.mjs`. A report's screenshot is
+  uploaded with a single-use key, as its note is signed.
+- **Where it appears**: in the widget, the error lines of both boost forms
+  (`MultiLegBoostForm`, `ExternalBoostModal` and its note line), the voice
+  recorder, the login screen, the wallet-connect modal, the error toasts and
+  the crash screen (`ModalErrorBoundary`); widget links fire `lb:bug-report`.
+  On the pages, the boost card's action toast (`boost-actions.js`), the
+  Podcast Boosts toast, the feeds' "Couldn't load" placeholders and the
+  homepage rails' failures; page links are `[data-lb-bug-trigger]` buttons
+  with `data-bug-msg`, which `nav.js` passes to `LBLogin.openBugReport(ctx)`.
+- **The log and the version** come from `assets/js/bug-capture.js`, which
+  `nav.js` loads first as a module script: the site's own `[tag]` warnings
+  and errors and uncaught errors, scrubbed, thirty lines, in
+  `window.__lbLog`; the version is the service worker's, read off its cache
+  names into `window.__lbBuild`.
+- **An error report is signed by a single-use key**, with "Logged in as (not
+  signed): npub…" in the text, so no signer prompt lands right after
+  something broke. The More menu's report still signs with the member's key.
+- **The form sits at z 225/226**: above the login modal (210), the meetup
+  modals (200/201), the progress banner (220) and the sticky nav (100), below
+  the toasts (230). It is scroll-locked, and Escape closes it only while it
+  is untouched, caught in the capture phase so the screen under it stays.
 
 ## The homepage is rails, the feeds are pages (rails-homepage, lb-v95; headings and Top Episodes lb-v100)
 
@@ -531,6 +618,196 @@ anything else stays an anchor. Things that fail silently if missed:
   (`trimTrailingNewline` and the `afterBlock` flag), or every GIF carries a
   blank line above and below it. A preview that later misses leaves the
   shorter gap; that is accepted.
+
+## Voice boosts (voice-boosts, lb-v112)
+
+Reed's feature, 2026-11-28: the show and episode boost forms take a voice
+message of up to 3:00 (`components/VoiceRecorder.jsx`; the Feature boost
+leaves it off, `allowVoice={!feature}`), recorded with the time left counting
+down or attached as a file, listened back, re-recorded, removed or saved.
+The clip is a 64 kbps mono MP3 on blossom.primal.net (Reed's call: long-term
+storage is not critical, the show plays them on air; a self-hosted Blossom
+server is tabled for the OnlyBoosts version), and the cards play it
+(`assets/js/voice-player.js`, built for the hosts reading boosts from a
+browser tab: big play button, a waveform that is the seek bar, Save for
+Riverside's media board; the box spans the card's text column). The
+waveform (Reed, 2026-12-06, after Wisp's and Primal's players) is decoded in
+the browser from the clip itself with an OfflineAudioContext once the card
+nears the viewport, once per page per URL, and skipped for a file over 5 MB
+(a pasted episode .mp3 keeps flat bars); one bar per 6 px of width, pooled
+from 240 measured slices (`waveformPeaks`, `poolPeaks`, `barsFor`, tested in
+`test-voice-message.mjs`). Kind-1 clients need nothing from us: Primal,
+Amethyst and Wisp all draw their own player for the bare .mp3 link (Reed's
+test, 2026-12-06).
+Things that fail silently if missed:
+
+- **The link rides in the MESSAGE, last, and the text yields to it**
+  (`composeVoiceMessage` in `login-widget/src/lib/voiceMessage.js`). That is
+  why nothing else changed: the message already reaches the keysend TLV, the
+  30078 receipt, the ledger, the site-signed show note (which `/api/sign-boost`
+  accepts as free text), the donor's own note and the bots' fallback
+  standalone, so the byte-identical rule holds with no bots change. The show
+  note cuts its message at 1500 characters, so the TEXT is cut instead of the
+  link (the field counts the clip's 96-character line toward its 1,500 from
+  the moment the clip is attached). No
+  `imeta` is added to any note; an `.mp3` link is enough. A single-leg retry
+  reports `sentMessageRef`, the message the initial run sent.
+- **The upload happens on the Boost press, before any payment** (the message
+  leaves with the payment), so a clip from a boost never sent never leaves
+  the browser; a failed upload stops the press with nothing paid. Boosting as
+  yourself signs the upload (kind 24242) with your key; Anon and logged-out
+  boosts use a throwaway key (`uploadBlob({ throwaway })` in `blossom.js`),
+  never the show key. The answered URL must be
+  `https://blossom.primal.net/<sha256 of our bytes>.mp3` (`voiceClipHash`) or
+  it never reaches a payment. Nothing on Primal can be deleted; a bad clip is
+  hidden from our cards with `EXCLUDED_NOTE_IDS`.
+- **Every page's CSP needs `blob:` in media-src** (all nine HTML pages and the
+  `/ep###` head in `functions/_middleware.js`): the review player plays an
+  object URL. `test-voice-message.mjs` scans all ten. `connect-src` stays
+  without `blob:`; nothing fetches the object URL.
+- **Three static files under `/assets/widgets/`, outside the bundle**:
+  `voice-capture-worklet.js` (audio thread, mono, batches of 4096),
+  `voice-encoder-worker.js` (encodes while the person talks, so Stop is
+  instant on any phone) and `lamejs.js` (vendored @breezystack/lamejs 1.2.7,
+  LGPL, loaded only by the worker). The service worker serves them
+  stale-while-revalidate, so `voiceRecorder.js` loads them with `?v=1`: bump
+  it whenever their messages change. iOS starts audio only inside the tap, so
+  `startVoiceRecording` must stay the first call in the click handler.
+- **`mediaKindOf` answers `'audio'`** for .mp3/.m4a/.ogg/.opus/.wav/… and for
+  an imeta `m audio/*`, which wins over a video extension (NIP-A0 clips are
+  often .mp4). `buildMediaEl` hands audio to `buildVoicePlayer`. The player
+  fetches nothing until the card nears the viewport (metadata only), plays
+  one clip at a time per page, and saves by fetch-to-blob (the `download`
+  attribute is ignored cross-origin; Primal answers CORS `*`).
+
+## @Mentions in the boost forms (lb-mentions)
+
+Reed's ask, 2026-12-06: "@RevHodl" in a boost message looks the person up
+and tags them, as on OnlyBoosts. Their module and menu are ported as they
+stand (their 9e8f4a01 and the spaced lead-in of 83eef415; `docs/mentions.md`
+in onlyboosts-web is the design record), without the `:)` smiley swap:
+`assets/js/mention-search.js` (Primal `user_search`, ranked by followers,
+eight shown; dependency-free, imported by relative path and inlined by Vite;
+NOT merged with `primalSearch.js`, the meetup search) and
+`components/MentionAutocomplete.jsx`, wired into `MultiLegBoostForm` (show
+and episode boosts) and `ExternalBoostModal` (Podcast Boosts).
+`scripts/test-mentions.mjs` holds the rules below. Things that fail silently
+if missed:
+
+- **Everything sent reads `expandedMessage`, never the field.** The field
+  shows `@label`; the per-form map turns it into `nostr:npub1…` (and
+  normalises a pasted `@npub1…` or bare npub). A note that says `@RevHodl`
+  publishes fine and mentions nobody. On the show form `trimmedMessage` is
+  built from it, so the TLV, the 30078 receipts, the show note, the donor's
+  note and `sentMessageRef` all carry the URI; the external modal's TLV,
+  LNURL comment, note, presign and repay read it too.
+- **Mentions are expanded BEFORE the voice clip is composed, and no cut
+  lands inside one.** A mention is 69 characters against a label of a few,
+  so both forms measure their limit on the expansion (`messageLimit`: the
+  show note's 1,500 with the GIF's and the clip's lines, `sentLength`; 200
+  bytes on the external form) and decline a pick that would not fit with a
+  line under the field. `maxLength` stays as an outer bound only (the
+  expansion is never shorter). The cuts after the field (the clip's room in
+  `composeVoiceMessage`, the TLV's byte budget in `buildBoostagram`,
+  `buildLnurlComment`'s `commentAllowed`, the show note's 1500) go through
+  `sliceOutsideMentions`, which drops a mention it cannot keep whole.
+- **The message is counted the way it is sent (Reed, 2026-12-06).** The show
+  and episode form holds everything sent (the words with each mention as 69,
+  the GIF's line, the voice clip's 96) to the show note's 1,500 and shows the
+  count under the field; it was 10,000 without a clip, and the show note
+  silently dropped whatever passed 1,500. A clip attached to words already
+  near the limit turns the count red and says the words will be cut. A
+  keysend boostagram counts BYTES as the record carries them, the onion's
+  unit (1,300 bytes shared with the route; a record that does not fit fails
+  the leg, it is not cut; counted in characters, 200 emoji were 400 bytes).
+  `boostagramBytes` is the UTF-8 of the JSON string, so a line break, a quote
+  or a tab is 2 and another control character 6 (the Coordinator's review:
+  80 short lines counted as plain UTF-8 went 11 bytes over). 300 for the
+  show form's guest node legs (`SHOW_KEYSEND_MESSAGE_BYTES`), 200 for the
+  Podcast Boosts form (`MAX_MESSAGE_BYTES`, its counter and every cut), and
+  the record's `sender_name` at most 80 (`MAX_SENDER_NAME_BYTES`; a profile
+  name has no cap of its own). The worst record is held under 983 bytes, a
+  five-hop onion, in `test-mentions.mjs`. That form's record still carries the Boost Me Bitch link in both
+  `url` and `boost_link`; OnlyBoosts' 300 needs their shorter link fields
+  first (their money-paths.md, "The Boostagram Message Cap").
+- **Nothing inside a link is a mention, and a declined pick leaves no
+  label.** Every rule (`expandWith`, `normaliseNpubs`, `mentionedPubkeys`)
+  runs between `http(s)://` links and only where the menu could have put a
+  mention (`MENTION_LEAD`: the start, whitespace, an opening bracket or
+  quote), so `?q=npub1…` or `primal.net/@reed` stays a working link and
+  notifies nobody. A pick is measured on `map.trial(profile)` and
+  registered with `map.label()` only when it fits. An edit past the limit
+  is cut to fit with a line saying so (`fitEdit`), never dropped silently,
+  and a deletion that would GROW the text past it (deleting the letter
+  that kept `@reedx` from being a mention) is refused. Each rule is one
+  regex whose first alternative is a whole link, so a mention glued to a
+  link (`@reedhttps://…`) is none either. A pasted npub may also follow
+  `, ; !` or a dash (`NPUB_LEAD`). The forms pass the expanded message
+  through `wellFormed` (no half emoji reaches a payment or a note), and the
+  Podcast Boosts and donation notes tag only people their cut text still
+  names. The bots' `nostrify_mentions` must follow the same link and lead
+  rule, or the show note stops matching theirs (asked of LB-back,
+  2026-12-06).
+- **`p` tags only on a note the booster signs.** `buildEpisodeBoostShareTemplate`
+  and the external builders take `mentionPubkeys` (default empty); the forms
+  pass it on the donor route alone. The show note `/api/sign-boost` signs
+  carries the mention as text and no `p` (the oracle refuses `p` on every
+  family). The bots' `nostrify_mentions` leaves a `nostr:npub1…` as it is, so
+  the site's show note and the bots' standalone still read alike.
+
+## A GIF in the boost (lb-gifs)
+
+Reed's ask, 2026-12-06: OnlyBoosts' GIF picker (their d571c5a1, ob-v275;
+`docs/money-paths.md` "A GIF In The Boost" in onlyboosts-web is the design
+record) on the show, episode and Podcast Boosts forms; the Feature boost
+leaves it off, as it leaves off the voice message. `lib/gif.js` (the link
+pattern, `withGif`, `splitGif`, `pickedGif`), `components/GifPicker.jsx` and
+`lib/gifGrid.js` (nostr.build's `gif-grid.js`, vendored byte for byte: copy
+a newer one over it, never edit it; `scripts/test-gif.mjs` pins its hash).
+The search is gifs.nostr.build, which admits a caller by its `Origin` alone:
+localbitcoiners.com is registered, localhost and 127.0.0.1 work unregistered,
+and a branch preview (`<branch>.localbitcoiners.pages.dev`) answers "GIFs are
+unavailable right now" until its origin is added there. Never send an
+`Authorization` header or put a key in the bundle; "GIFs from nostr.build",
+linked, stays in the picker. Things that fail silently if missed:
+
+- **The GIF is a line of the message, as the voice clip's link is.** Both
+  forms build `expandedMessage` as `withGif(expanded words, gif.url)`, so the
+  TLV, the LNURL comment, the 30078 receipts, the show note, the booster's
+  own note and a retry carry it with no change of their own, and the bots and
+  the boost cards (`note-media.js`, image by extension) need none either. The
+  order is words, GIF, voice clip (`composeVoiceMessage` splits the GIF off
+  and makes the WORDS yield to both links). The show note prints `💬 words`
+  and the link on the next line, exactly as the bots print that message.
+- **No `imeta`, and the oracle did not change.** OnlyBoosts writes and
+  validates a NIP-92 tag; here none is written, the allowlists refuse one,
+  and the Podcast Boosts note puts the link on its own line under the quoted
+  words (`splitGif` in `externalBoostagram.js`), outside the quotation marks.
+- **The link counts toward the limit and no cut lands inside it.** The pick
+  is measured with the words (1,500 with the clip's line on the show and
+  episode form; 200 bytes on the Podcast Boosts form) and declined with a
+  line under the field when it does not fit. `sliceOutsideMentions` drops any
+  `http(s)://` link the cut would land in, whole, as it drops a mention, so
+  the TLV's byte budget, an LNURL
+  `commentAllowed` and the show note's 1500 never leave half an address.
+  The TLV and LNURL cuts go through `sliceKeepingLinks`: the trailing link
+  lines (the clip, then the GIF) are kept whole as far as they fit and the
+  WORDS are cut, so a guest's Helipad gets the voice clip however long the
+  words were (the Coordinator's review, 2026-12-06). No cut splits an
+  emoji: a lone surrogate makes Helipad refuse the whole TLV.
+- **The picker lies over the card with the form `inert` under it.** The
+  Podcast Boosts modal renders it in the card; the show and episode form sits
+  inside the card's scrolling body, so its wrapper passes the card element
+  (`overlayHost`) and the form portals the picker into it, reporting open and
+  closed through `onOverlayChange` from a LAYOUT effect (a passive one let the
+  focus land on a still-inert GIF button). `gif-grid` must stay in the React
+  `className` (React rewrites the attribute and the module's own class goes,
+  putting the tiles over the search field).
+- **A widget modal steps the sticky nav under its scrim.** `scrollLock.js`
+  marks `<html data-lb-modal-open>` and `nav.css` drops `#top-nav` to 65
+  (scrim 70, page bars 60 and under); without it the nav covered the modal's
+  title and close ✕ at 375 px. The rule is new CSS, so it needs the `sw.js`
+  VERSION bump at merge to reach returning visitors.
 
 ## "New Member!" badge on the boost wall (lb-v84, 2026-10-08)
 

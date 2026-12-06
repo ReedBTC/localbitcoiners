@@ -11,8 +11,37 @@
  * the podcasters' tooling (Helipad, etc.) parses our boosts like any other.
  */
 
+import { sliceOutsideMentions, sliceKeepingLinks, sliceBytes, mentionedPubkeys, wellFormed } from '../../../assets/js/mention-search.js'
+import { splitGif } from './gif.js'
+
 const TLV_BOOSTAGRAM = 7629169  // Podcasting 2.0 TLV record for the boostagram JSON
-export const MAX_MESSAGE_CHARS = 200  // match Boost Me Bitch's message cap
+// The Podcast Boosts form's message cap, in UTF-8 BYTES (2026-12-06; it was
+// 200 characters, Boost Me Bitch's cap). A keysend boostagram rides the
+// Lightning onion, which has 1,300 bytes for the route's hop records and the
+// final hop's custom records together (BOLT 4), and a record that does not
+// fit is not cut: the wallet cannot build the onion and the leg fails.
+// Counted in characters, 200 emoji made a 400-byte message. OnlyBoosts
+// measured the record this form sends (the Boost Me Bitch link in both `url`
+// and `boost_link`) at 687 bytes before the message, median, which leaves
+// 283 at five hops, 216 at the 5th percentile; so 200 bytes, not OnlyBoosts'
+// 300, which they reach by shortening those two links. ⚠️ A MENTION IS 69 OF
+// THEM on the wire (`nostr:` + the npub), whatever the field shows: the form
+// measures the EXPANDED message against this, and every cut below goes
+// through `sliceOutsideMentions` so no message leaves half an npub.
+export const MAX_MESSAGE_BYTES = 200
+// The show and episode form's keysend legs (a guest paid at a node; one
+// episode of 39 on 2026-12-06) carry 300 bytes of the message, the words
+// yielding to a GIF's and a voice clip's links. That record is about 630
+// bytes before the message (Ep. 036, a 40-character name, the sender id),
+// against roughly 983 that five hops leave (1,300 less 55 per intermediate
+// hop and 97 for the final hop's own records, OnlyBoosts' figures).
+// `scripts/test-mentions.mjs` holds the sum. Both budgets are counted as the
+// record carries the text (`boostagramBytes`: a line break or a quote is 2).
+export const SHOW_KEYSEND_MESSAGE_BYTES = 300
+// The name in the record: a typed name is 40 characters (up to 120 bytes of
+// ★), and a signed-in donor's profile name has no cap of its own, so the
+// record bounds it (the Coordinator's review, 2026-12-06).
+export const MAX_SENDER_NAME_BYTES = 80
 // Rides in the TLV record, so it is what the recipient's Helipad (or any other
 // boostagram reader) shows as the sending app. Left as LB's on fork; every
 // boost sent before this was mislabelled to the podcaster.
@@ -77,13 +106,15 @@ export const DONATION_URL = 'https://localbitcoiners.com/'
  */
 export const MAX_SENDER_NAME_CHARS = 40
 export function sanitizeSenderName(value) {
-  return String(value || '')
+  const s = String(value || '')
     .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')
     .replace(/\u{1F4F1}/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, MAX_SENDER_NAME_CHARS)
-    .trim()
+  // Never half an emoji: a lone surrogate in the TLV's JSON makes Helipad
+  // refuse the whole boostagram (see sliceOutsideMentions).
+  const n = /[\ud800-\udbff]/.test(s.charAt(MAX_SENDER_NAME_CHARS - 1)) ? MAX_SENDER_NAME_CHARS - 1 : MAX_SENDER_NAME_CHARS
+  return s.slice(0, n).trim()
 }
 
 // Hex-encode a UTF-8 string (browser — no Buffer).
@@ -113,10 +144,12 @@ export function randomPreimageHex() {
  * @param {string} [p.url]         - the Boost Me Bitch episode URL
  * @param {string} [p.recipientName]
  * @param {string} [p.boostUuid]
+ * @param {number} [p.messageBytes] - the message's budget in UTF-8 bytes
  */
 export function buildBoostagram({
   legMsats, totalMsats, message, senderName, senderPubkey,
   showTitle, episodeTitle, podcastGuid, itemGuid, url, recipientName, boostUuid,
+  messageBytes = MAX_MESSAGE_BYTES,
 }) {
   const b = {
     action: 'boost',
@@ -126,8 +159,11 @@ export function buildBoostagram({
     ts: 0,
   }
   const msg = (message || '').trim()
-  if (msg) b.message = msg.slice(0, MAX_MESSAGE_CHARS)
-  if (senderName) b.sender_name = senderName
+  // ⚠️ The words yield to the trailing links (a GIF, the show form's voice
+  // clip): a guest's Helipad gets the clip whatever the words cost. Counted
+  // in bytes, the onion's unit (see MAX_MESSAGE_BYTES).
+  if (msg) b.message = wellFormed(sliceKeepingLinks(msg, messageBytes, { bytes: true }))
+  if (senderName) b.sender_name = sliceBytes(wellFormed(senderName), MAX_SENDER_NAME_BYTES).trim()
   if (senderPubkey) b.sender_id = senderPubkey
   if (showTitle) b.podcast = showTitle
   if (episodeTitle) b.episode = episodeTitle
@@ -161,9 +197,10 @@ export function toWeblnRecords(boostagram, recipient) {
 /**
  * Unsigned kind-1 "I boosted" note for an external episode. Uses the external
  * show's NIP-73 guid tags + the Boost Me Bitch episode URL; keeps
- * client=localbitcoiners.com; NO `nostr:` mention (external shows have no
- * Nostr identity we can vouch for). Published only when the booster is signed
- * in (user-signed), after settlement confirms — the caller enforces that.
+ * client=localbitcoiners.com; no `nostr:` mention OF THE SHOW (external shows
+ * have no Nostr identity we can vouch for; the donor's own @mentions ride in
+ * the message). Published only when the booster is signed in (user-signed),
+ * after settlement confirms — the caller enforces that.
  *
  * ⚠️ `paidSats` IS WHAT ACTUALLY SETTLED, NOT WHAT THE DONOR TYPED. A boost
  * distributes across a show's value block and any leg of it can fail, so the
@@ -177,14 +214,21 @@ export function toWeblnRecords(boostagram, recipient) {
  * `legsPaid` / `legsTotal` disclose the shortfall in words. `legsTotal`
  * excludes legs allocated zero sats: a leg that was never attempted did not
  * fail, and counting it would understate the outcome.
+ *
+ * `mentionPubkeys` is the donor route's alone; see `mentionTags`.
  */
 export function buildExternalNoteTemplate({
   paidSats, legsPaid, legsTotal, message, senderName, showTitle, episodeTitle, podcastGuid, itemGuid, bmbUrl,
+  mentionPubkeys = [],
 }) {
   const sats = Number(paidSats) || 0
   const paid = Number(legsPaid) || 0
   const total = Number(legsTotal) || 0
-  const msg = (message || '').trim()
+  // A picked GIF arrives as the message's last line (gif.js#withGif). It goes
+  // on a line of its own under the quoted words, never inside the quotation
+  // marks, where a client's link parser would take the closing mark with it
+  // (OnlyBoosts' layout). No `imeta` tag: a bare .gif link is drawn inline.
+  const { text: msg, gifUrl } = splitGif(message)
   const showEp = episodeTitle
     ? `${showTitle || 'a podcast'} • ${episodeTitle}`
     : (showTitle || 'a podcast')
@@ -207,7 +251,9 @@ export function buildExternalNoteTemplate({
   // from the donor, and a "From" line on it would be the author naming
   // themselves in the third person.
   if (from) lines.push(`👤 From ${from}`)
-  if (msg) lines.push(`💬 "${msg.slice(0, MAX_MESSAGE_CHARS)}"`)
+  const said = sliceOutsideMentions(msg, MAX_MESSAGE_BYTES, { bytes: true })
+  if (msg) lines.push(`💬 "${said}"`)
+  if (gifUrl) lines.push(gifUrl)
   lines.push('')
   lines.push(`🎙️ ${showEp}`)
   if (bmbUrl) lines.push(bmbUrl)
@@ -227,8 +273,32 @@ export function buildExternalNoteTemplate({
   if (podcastGuid) { tags.push(['i', `podcast:guid:${podcastGuid}`]); tags.push(['k', 'podcast:guid']) }
   if (itemGuid) { tags.push(['i', `podcast:item:guid:${itemGuid}`]); tags.push(['k', 'podcast:item:guid']) }
   tags.push(['amount', String(Math.round(sats * 1000))])
+  for (const t of mentionTags(mentionPubkeys, said)) tags.push(t)
 
   return { kind: 1, created_at: Math.floor(Date.now() / 1000), content: lines.join('\n'), tags }
+}
+
+/**
+ * NIP-27: a `p` tag for every person the message mentions as `nostr:npub1…`,
+ * so their client can notify them. ⚠️ THE DONOR ROUTE ONLY. The modal passes
+ * the list when the donor's own key signs, and nothing when the show key does
+ * (the bot route): `functions/api/sign-boost.js` refuses `p` outright, because
+ * a note that mentions strangers under an identity carrying our NIP-05 is the
+ * harassment vehicle its allowlist exists to close. The mention still rides
+ * in the text on that route and renders as one; it just notifies nobody. The
+ * default is empty so the oracle's test, fed by these builders, sees the
+ * shape it validates. (OnlyBoosts' rule, ported with their mentions.)
+ */
+function mentionTags(pubkeys, said) {
+  // Only people the note's own text still mentions after its cut: a mention
+  // the 200 dropped earns no tag (the Coordinator's review, 2026-12-06).
+  const inText = mentionedPubkeys(said)
+  const out = []
+  for (const pk of Array.isArray(pubkeys) ? pubkeys : []) {
+    const hex = String(pk || '').toLowerCase()
+    if (/^[0-9a-f]{64}$/.test(hex) && inText.includes(hex) && !out.some((t) => t[1] === hex)) out.push(['p', hex])
+  }
+  return out
 }
 
 /**
@@ -264,9 +334,9 @@ export function buildExternalNoteTemplate({
  * three things this note must not have — so a donation cannot be signed by the
  * bot through the boost path. See `validateDonationTemplate` there.
  */
-export function buildDonationNoteTemplate({ paidSats, message, senderName }) {
+export function buildDonationNoteTemplate({ paidSats, message, senderName, mentionPubkeys = [] }) {
   const sats = Number(paidSats) || 0
-  const msg = (message || '').trim()
+  const { text: msg, gifUrl } = splitGif(message)   // as in the boost note
   const from = sanitizeSenderName(senderName)
   const lines = [
     DONATION_BANNER_URL,
@@ -276,7 +346,9 @@ export function buildDonationNoteTemplate({ paidSats, message, senderName }) {
   // claim. Only the bot path passes a name; a donor-signed note is already
   // from the donor.
   if (from) lines.push(`👤 From ${from}`)
-  if (msg) lines.push(`💬 "${msg.slice(0, MAX_MESSAGE_CHARS)}"`)
+  const said = sliceOutsideMentions(msg, MAX_MESSAGE_BYTES, { bytes: true })
+  if (msg) lines.push(`💬 "${said}"`)
+  if (gifUrl) lines.push(gifUrl)
   lines.push('')
   lines.push(DONATION_URL)
 
@@ -290,6 +362,7 @@ export function buildDonationNoteTemplate({ paidSats, message, senderName }) {
     ['client', 'localbitcoiners.com'],
     ['r', DONATION_URL],
   ]
+  for (const t of mentionTags(mentionPubkeys, said)) tags.push(t)   // donor route only; see mentionTags
 
   return { kind: 1, created_at: Math.floor(Date.now() / 1000), content: lines.join('\n'), tags }
 }
@@ -329,6 +402,15 @@ export function donationHeadline(sats) {
  * So: if the descriptor does not fit whole, it is dropped and the message takes
  * the full allowance. If it fits, the message takes whatever is left.
  *
+ * ⚠️ A LINK IN THE MESSAGE IS HELD TO THE SAME RULE (2026-12-06, when the GIF
+ * picker made a link the message's last line): `sliceKeepingLinks` keeps the
+ * trailing link whole and cuts the WORDS before it (the Coordinator's review,
+ * 2026-12-06; it used to drop the link and keep the words), and a link the
+ * cut would land in anywhere else is dropped whole, never shortened, as a
+ * mention is. `commentAllowed` is the recipient's own figure (Alby 255,
+ * Primal and Strike 200, Minibits 100); only a limit shorter than the link
+ * itself leaves the GIF out here while the keysend legs carry it.
+ *
  * ⚠️ AND A MISSING DESCRIPTOR IS NEVER FATAL. `/api/boostbox` fails closed on an
  * unconfigured key, a timeout or an upstream refusal, and every one of those
  * arrives here as an empty `descriptorUrl`. The leg still pays and the
@@ -338,18 +420,24 @@ export function donationHeadline(sats) {
 export function buildLnurlComment({ descriptorUrl, message, commentAllowed }) {
   const allowed = Number(commentAllowed) || 0
   if (allowed <= 0) return ''
-  const msg = (message || '').trim().slice(0, MAX_MESSAGE_CHARS)
+  // Every cut of the message keeps a mention or a link whole or drops it
+  // (`sliceOutsideMentions`): half an npub names nobody, and half a GIF's
+  // address is a dead link.
+  // The form's own cap first, in bytes; `commentAllowed` (LUD-12) counts
+  // characters, so the cuts after this one do too.
+  const msg = sliceKeepingLinks((message || '').trim(), MAX_MESSAGE_BYTES, { bytes: true })
   const url = (descriptorUrl || '').trim()
-  if (!url) return msg.slice(0, allowed)
+  if (!url) return sliceKeepingLinks(msg, allowed)
 
   const descriptor = `rss::payment::boost ${url}`
   // Not merely "too long to be useful": a partial URL is an active harm,
   // because the recipient's tooling will try to fetch it.
-  if (descriptor.length > allowed) return msg.slice(0, allowed)
+  if (descriptor.length > allowed) return sliceKeepingLinks(msg, allowed)
   if (!msg) return descriptor
 
   // One space between them, so the remaining budget is what is left after it.
   const remaining = allowed - descriptor.length - 1
   if (remaining <= 0) return descriptor
-  return `${descriptor} ${msg.slice(0, remaining)}`
+  const rest = sliceKeepingLinks(msg, remaining)
+  return rest ? `${descriptor} ${rest}` : descriptor
 }

@@ -183,6 +183,120 @@ a.note-meta-ep:focus-visible { color: var(--brand-d, #d97b0e); text-decoration: 
   height: auto;
 }
 .note-media video { min-width: min(100%, 280px); }
+
+/* A voice boost (or any audio link): voice-player.js. One row across the
+   card's text column (Reed, 2026-12-06), so the waveform a host seeks on
+   while reading boosts on the show is as wide as the card allows. Inside a
+   pre-wrap body, so white-space is reset and the row is a flex box. */
+.voice-clip {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0.45rem 0;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--cream-d);
+  white-space: normal;
+  line-height: 1.2;
+}
+.voice-clip audio { display: none; }
+.voice-clip .vc-play,
+.voice-clip .vc-save {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  padding: 0;
+}
+.voice-clip .vc-play {
+  width: 40px;
+  height: 40px;
+  background: var(--brand-dd);
+  color: #fff;
+}
+.voice-clip .vc-play:hover { background: var(--brand-ddd); }
+.voice-clip .vc-save {
+  width: 32px;
+  height: 32px;
+  background: transparent;
+  color: var(--muted);
+}
+.voice-clip .vc-save:hover { color: var(--text); background: var(--cream); }
+.voice-clip .vc-save:disabled { opacity: 0.45; cursor: progress; }
+.voice-clip .vc-play:focus-visible,
+.voice-clip .vc-save:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.voice-clip .vc-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.voice-clip .vc-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+}
+.voice-clip .vc-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--text);
+  font-weight: 600;
+}
+.voice-clip .vc-label svg { color: var(--orange); }
+.voice-clip .vc-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.voice-clip .vc-wave {
+  position: relative;
+  display: block;
+  height: 30px;
+}
+/* The bars: the muted row, and the played row laid over it and clipped to
+   the position (voice-player.js sets the clip-path). */
+.voice-clip .vc-bars {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+}
+.voice-clip .vc-bars > span {
+  flex: 1 1 0;
+  min-width: 1px;
+  border-radius: 999px;
+  background: var(--border);
+  background: color-mix(in srgb, var(--muted) 42%, var(--cream-d));
+  transition: height 0.25s ease;
+}
+.voice-clip .vc-played { clip-path: inset(0 100% 0 0); }
+.voice-clip .vc-played > span { background: var(--brand-d); }
+/* The range input is the seek control, laid over the waveform and
+   invisible. */
+.voice-clip .vc-seek {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.voice-clip .vc-wave:has(.vc-seek:focus-visible) { outline: 2px solid var(--orange); outline-offset: 3px; }
 .link-preview-slot[hidden] { display: none; }
 a.link-preview {
   display: flex;

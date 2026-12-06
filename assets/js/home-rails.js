@@ -25,6 +25,7 @@ import { ready as obReady } from '/assets/js/onlyboosts.js'
 import { topEpisodes, rankChip } from '/assets/js/episode-rank.js'
 import { STATIC_RELAYS } from '/assets/js/boosts-thread.js'
 import { FEATURE_BOLT_SVG, isFeatureLive } from '/assets/js/featured-shared.js'
+import { reportButton } from '/assets/js/bug-link.js'
 
 function h(tag, attrs = {}, children = []) {
   const el = document.createElement(tag)
@@ -193,11 +194,16 @@ function paintRail(section, tiles, emptyText) {
   track.appendChild(h('ol', { class: 'rail-list' }, tiles.map(tileEl)))
 }
 
-function paintError(section, text) {
+function paintError(section, text, key = '') {
   const track = section.querySelector('.rail-track')
   if (!track) return
   track.innerHTML = ''
-  track.appendChild(h('p', { class: 'rail-error', text }))
+  const p = h('p', { class: 'rail-error', text })
+  // A rail that failed offers the report link (bug-link.js, ported from
+  // OnlyBoosts 2026-12-06).
+  const rb = reportButton(text, `Homepage rail: ${key || section.id || 'rail'}`)
+  if (rb) p.append(' ', rb)
+  track.appendChild(p)
 }
 
 // ── The rails ────────────────────────────────────────────────────────
@@ -485,7 +491,7 @@ async function loadRail(section) {
     paintRail(section, tiles, rail.empty)
   } catch (e) {
     console.error(`[rails] ${key} failed`, e)
-    paintError(section, rail.error)
+    paintError(section, rail.error, key)
   }
 }
 

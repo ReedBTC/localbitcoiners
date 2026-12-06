@@ -280,19 +280,46 @@
 // episode cards, the /ep### page and its link previews, and the Top
 // Episodes tiles, which drop the place caption over it. The inline scripts,
 // home-rails.js and episode.css are cached.
+// lb-v107 (2026-11-29): voice boosts. The show and episode boost forms record
+// a voice message (or take an audio file), encode it to MP3 in a worker, and
+// upload it to blossom.primal.net before paying; its link rides in the
+// message and the boost cards play it (voice-player.js). The widget bundle,
+// link-preview.js, note-media.js and boosts-thread.css are cached; the
+// worklet, worker and vendored lamejs are new.
 // lb-v108 (2026-12-03): seven Chad and Reeds payments misfiled as LB boosts
-// are hidden (EXCLUDED_NOTE_IDS). boosts-thread.js is cached. (lb-v107 is
-// the voice-boosts branch, not yet merged.)
+// are hidden (EXCLUDED_NOTE_IDS). boosts-thread.js is cached.
 // lb-v110 (2026-12-05): the boost wall without the megathread. Cards come
 // from the wall file's records (show note, booster's note alone, or the
 // ledger for a boost with no note); the pre-Nostr sections on the episode
 // and stats pages are gone; no live relay fallback. boosts-thread.js,
 // boost-record.js, stats-boosts.js, ep-sats.js, stats.js, boosts.html,
-// stats.html and the CSS are cached. (lb-v109 is the voice-boosts branch.)
+// stats.html and the CSS are cached.
 // lb-v111 (2026-12-05): boost-wall follow-ups. A booster's note id in
 // EXCLUDED_NOTE_IDS hides every card that carries the note.
 // boosts-thread.js is cached.
-const VERSION = 'lb-v111';
+// lb-v112 (2026-12-06): voice boosts (the lb-v107 entry above) reach main
+// after lb-v110 and lb-v111, so they ship under this number. Never reuse
+// lb-v109: it was this branch's number before the boost wall merged.
+// lb-v113 (2026-12-06): the Coordinator's review of voice-boosts: the bug
+// report scrubber, links and mentions, the keysend cut keeping the clip, the
+// at-rest login secret. A preview push gets a new number so a phone sees it;
+// lb-v112 was served by preview.localbitcoiners.com and is not reused.
+// lb-v114 (2026-12-06): the second review: no split emoji anywhere
+// (wellFormed), a mention glued to a link is none, a deletion that grows
+// the text is measured, the boost's identity controls lock during the press.
+// lb-v115 (2026-12-06): the GIF picker's starter words are what boosters here
+// actually say (thank you, great job, salute, love, zap, cheers, lfg, bullish).
+// lb-v116 (2026-12-06): "gang gang" replaces love among them (Reed).
+// lb-v117 (2026-12-06): six of them, so the row needs no scrolling: great show,
+// gang gang, zap, cheers, lfg, bullish.
+// lb-v118 (2026-12-06): Reed's five (great show, gang gang, boost, bullish,
+// lfg) and tighter chips, so the row fits a 375px phone.
+// lb-v119 (2026-12-06): the boost message is counted the way it is sent: the
+// show and episode form to 1,500 with the GIF and the voice clip, a counter
+// under the field; keysend records in bytes (300 a guest, 200 Podcast Boosts).
+// lb-v120 (2026-12-06): the Coordinator's review: bytes counted as the
+// record's JSON carries them, the record's name bounded at 80 bytes.
+const VERSION = 'lb-v120';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

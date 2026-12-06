@@ -12,12 +12,23 @@
  * uploads via the shared Blossom helper and splices a `[image: <url>]`
  * marker into the body.
  *
- * Close is X-only (no backdrop / Esc) — matches LB's modal convention so
- * a misclick can't discard a half-typed report.
+ * Close is X-only (no backdrop) — matches LB's modal convention so a
+ * misclick can't discard a half-typed report. Escape closes it only while
+ * it is untouched (below).
+ *
+ * Opened from a "Report this" link beside an unexpected error (ported from
+ * OnlyBoosts, 2026-12-06; assets/js/bug-link.js, components/ReportLink.jsx)
+ * it arrives with `context` ({ message, where }): the error leads, and the
+ * site version and the recent site log ride in the context block, every
+ * captured string scrubbed of secrets because reports are public. The
+ * person still reads and edits all of it, and nothing is sent until they
+ * press Send.
  */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { lockBodyScroll, unlockBodyScroll } from '../lib/scrollLock.js'
 import { uploadToBlossom } from '../lib/blossom.js'
 import { publishBugReport } from '../lib/bugReport.js'
+import { scrubForReport } from '../../../assets/js/bug-link.js'
 
 const TEMPLATE = `What went wrong:
 
@@ -37,6 +48,33 @@ Anything else (optional):
 
 `
 
+/* Opened from a "Report this" link beside an error: the error leads, so the
+   watcher's title (the first line that is not a template header) is the
+   error itself, and the one question is optional. */
+function errorTemplate({ message, where }) {
+  const lines = [`Error shown: ${scrubForReport(message)}`]
+  if (where) lines.push(`Where: ${where}`)
+  return lines.join('\n') + '\n\nWhat you were doing when it appeared (optional):\n\n'
+}
+
+/* The site's recent warnings and errors (assets/js/bug-capture.js, already
+   scrubbed; scrubbed again here), newest last, capped so a report stays a
+   readable note. */
+const LOG_CHARS = 3000
+function recentLog() {
+  let lines = []
+  try { lines = Array.isArray(window.__lbLog) ? window.__lbLog.slice() : [] } catch {}
+  if (!lines.length) return ''
+  const out = []
+  let n = 0
+  for (const l of lines.reverse()) {
+    const s = scrubForReport(l)
+    if (n + s.length > LOG_CHARS) break
+    out.unshift(s); n += s.length + 1
+  }
+  return `Recent site log (UTC, newest last):\n${out.join('\n')}\n`
+}
+
 function shortNpub(npub) {
   if (!npub || npub.length < 18) return npub || ''
   return npub.slice(0, 12) + '…' + npub.slice(-6)
@@ -44,7 +82,9 @@ function shortNpub(npub) {
 
 function buildContextBlock() {
   const lines = []
-  try { lines.push(`Page: ${window.location.href}`) } catch {}
+  // Scrubbed too: a wallet or signer that redirects back can leave a
+  // connection string in the query.
+  try { lines.push(`Page: ${scrubForReport(window.location.href)}`) } catch {}
   try {
     const { width, height } = window.screen || {}
     if (width && height) lines.push(`Screen: ${width}×${height}, viewport ${window.innerWidth}×${window.innerHeight}`)
@@ -55,12 +95,15 @@ function buildContextBlock() {
     if (tz) lines.push(`Timezone: ${tz}`)
   } catch {}
   try { lines.push(`Build: ${import.meta.env.MODE}`) } catch {}
+  try { if (window.__lbBuild) lines.push(`Site version: ${window.__lbBuild}`) } catch {}
   if (lines.length === 0) return ''
-  return `\n---\n${lines.join('\n')}\n`
+  const log = recentLog()
+  return `\n---\n${lines.join('\n')}\n${log ? '\n' + log : ''}`
 }
 
-export default function BugReportModal({ user, onClose }) {
-  const [content, setContent] = useState(() => TEMPLATE + buildContextBlock())
+export default function BugReportModal({ user, context = null, onClose }) {
+  const [initial] = useState(() => (context ? errorTemplate(context) : TEMPLATE) + buildContextBlock())
+  const [content, setContent] = useState(initial)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState(false)
@@ -69,6 +112,28 @@ export default function BugReportModal({ user, onClose }) {
   const taRef = useRef(null)
 
   const isLoggedIn = !!user?.pubkey
+
+  /* Scroll-locked like every other modal here (OnlyBoosts' Coordinator check
+     of 2026-11-29 found their copy of this form was not). */
+  useEffect(() => {
+    lockBodyScroll()
+    return () => unlockBodyScroll()
+  }, [])
+  /* Escape closes the form only while it is untouched: the ✕-only rule
+     exists so a stray key cannot discard a half-typed report, and an
+     untouched one has nothing to lose. Caught in the capture phase and
+     stopped there either way, so the screen under the form (the login
+     modal, the nav's Explore menu) does not close on the same key. */
+  const untouched = content === initial
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      if (untouched && !submitting && !done) onClose?.()
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [untouched, submitting, done, onClose])
 
   async function handleImageFile(file) {
     if (!file || !file.type?.startsWith('image/')) return
@@ -81,7 +146,12 @@ export default function BugReportModal({ user, onClose }) {
     setUploading(true)
     setError('')
     try {
-      const url = await uploadToBlossom(file)
+      // ⚠️ A report from an error is signed by a single-use key (see submit),
+      // so its screenshot is too: the member's own key here would tie their
+      // npub to the report after all, and prompt a signer that may be what
+      // broke (the Coordinator's review, 2026-12-06). Logged out, there is no
+      // key but a single-use one.
+      const url = await uploadToBlossom(file, { throwaway: !!context || !isLoggedIn })
       const ta = taRef.current
       const insert = `\n[image: ${url}]\n`
       if (ta) {
@@ -141,10 +211,18 @@ export default function BugReportModal({ user, onClose }) {
         finalContent = `${content}\n\nContact npub (for follow-up): ${np}`
       }
     }
+    /* ⚠️ A REPORT FROM AN ERROR IS SENT WITHOUT A SIGNATURE PROMPT (OnlyBoosts,
+       2026-11-29): signed by a single-use key, the member's npub named in the
+       text instead, labelled as what it is (anyone could type any npub
+       there). With a remote signer the prompt lands on a phone right after
+       something broke, and the signer may be what broke. The More menu's
+       report still signs with the member's own key. */
+    const anonymous = !!context && isLoggedIn
+    if (anonymous && user?.npub) finalContent = `${finalContent}\n\nLogged in as (not signed): ${user.npub}`
     setSubmitting(true)
     setError('')
     try {
-      await publishBugReport(finalContent)
+      await publishBugReport(finalContent, { anonymous })
       setDone(true)
     } catch (e) {
       setError(e?.message || 'Couldn\'t send. Try again in a moment.')
@@ -155,9 +233,14 @@ export default function BugReportModal({ user, onClose }) {
 
   return (
     <>
-      <div className="fixed inset-0 bg-[var(--scrim,rgba(45,32,16,0.62))] z-[70]" aria-hidden="true" />
+      {/* 225/226: above the login modal (210), the meetup modals (200/201),
+          the boost progress banner (220) and the sticky nav (100), since the
+          form now opens on top of whichever screen the error was on; below
+          the toasts (230), which may carry the link that opened it. It sat
+          at 70/71, under the nav, which covered its ✕ on a phone. */}
+      <div className="fixed inset-0 bg-[var(--scrim,rgba(45,32,16,0.62))] z-[225]" aria-hidden="true" />
       <div
-        className="fixed inset-0 z-[71] flex items-center justify-center p-4 sm:p-6"
+        className="fixed inset-0 z-[226] flex items-center justify-center p-4 sm:p-6"
         role="dialog"
         aria-label="Report a bug"
       >
@@ -184,7 +267,7 @@ export default function BugReportModal({ user, onClose }) {
               <p className="text-sm text-[var(--ink,#2d2010)] font-medium">Report sent.</p>
               <p className="text-xs text-[var(--muted,#6b5a3e)] leading-snug">
                 Thanks for reporting! It'll be turned into a GitHub issue shortly. If we need
-                clarification we'll DM the npub you signed with.
+                clarification we'll DM the npub on the report.
               </p>
               <button
                 onClick={onClose}
@@ -197,8 +280,9 @@ export default function BugReportModal({ user, onClose }) {
             <div className="flex flex-col flex-1 min-h-0">
               <div className="px-4 pt-3 pb-2 text-[11px] text-[var(--muted,#6b5a3e)] leading-snug shrink-0 space-y-1">
                 <p>
-                  Drag, paste, or click to attach a screenshot. Edit anything below before sending — page URL,
-                  browser, screen size, timezone, and build mode are auto-included.
+                  Drag, paste, or click to attach a screenshot. Edit anything below before sending. The page URL,
+                  browser, screen size, timezone, site version and recent site log are included, with keys and
+                  wallet strings removed.
                 </p>
                 <p className="text-rose-300/90">
                   ⚠️ Don't paste passwords, private keys (nsec…), or API tokens. Reports are public.
@@ -208,6 +292,7 @@ export default function BugReportModal({ user, onClose }) {
               {isLoggedIn ? (
                 <div className="px-4 pb-2 text-[11px] text-[var(--muted,#6b5a3e)] shrink-0">
                   Reporting as <code className="text-[var(--ink,#2d2010)]">{shortNpub(user.npub)}</code>
+                  {context ? ', named in the report; no signature needed' : ''}
                 </div>
               ) : (
                 <div className="px-4 pb-2 shrink-0">
