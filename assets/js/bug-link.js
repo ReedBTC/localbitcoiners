@@ -111,42 +111,88 @@ export function reportButton(message, where = '') {
  * rather than failing the whole text. */
 /* Between the words of a recovery phrase: spaces, commas or quotes, and
    (the Coordinator's review, 2026-12-06) a + or - joining them, or the
-   numbering a phrase is often written with ("1. abandon 2. ability"). */
-const WORD_SEP = `(?:[\\s,"'+-]+(?:\\d{1,2}[.):]?[\\s,"'+-]*)?|\\d{1,2}[.):]?[\\s,"'+-]*)`
+   numbering a phrase is often written with ("1. abandon 2) ability").
+   Numbering counts only with its stop or bracket and after a separator, so
+   a log line with bare counts between its words ("relay 2 timeout then 3
+   retry") is not a phrase. */
+const WORD_SEP = `[\\s,"'+-]+(?:\\d{1,2}[.):][\\s,"'+-]*)?`
+// A run that starts right after "/" or "-" is a URL path or the middle of a
+// slug, not a phrase (`/episodes/why-local-bitcoin-meetups-matter-…`).
+const WORD_START = `(?<![\\/\\w-])`
 
-/* A labelled secret (the Coordinator's review, 2026-12-06: `access_token=`,
+/* A labelled secret (the Coordinator's reviews, 2026-12-06: `access_token=`,
    `"secretKey":"…"`, `nwcSecret=`, escaped JSON and `"hunter 2"` all went
-   out whole). The label is any name with a secret word among its parts,
+   out whole). The label is a name with a secret word as one of its parts,
    however it is joined (`client_secret`, `clientSecret`, `nwcSecret`,
-   `x-api-key`); a `key` counts only beside a word that makes it private, and
-   no `pub…` name counts, so `pubkey`, `publicKey` and `keysend` stay. The
-   separator is whatever a log line, a query string or JSON (escaped or not)
-   puts there, and the value runs to its closing quote when it is quoted (to
-   the end of the line when that quote never comes), else to the next space,
-   comma, brace, quote, backslash or `&`. A label that is not a secret is
-   stepped over, never its value, so a secret inside it (`url=…?token=…`) is
-   still found. */
-const SECRET_PART = /secret|token|passw(?:or)?d|passphrase|preimage|mnemonic|privkey|nsec|credential/
-const KEY_QUALIFIER = new Set(['private', 'priv', 'secret', 'api', 'nwc', 'client', 'signing', 'sk', 'access', 'auth', 'session', 'wallet', 'master', 'encryption', 'shared', 'conversation'])
+   `x-api-key`, `2fa_secret`, fused `accesstoken`); a `key` counts only
+   beside a word that makes it private and never in a `pub…` name, so
+   `pubkey`, `publicKey` and `keysend` stay. A name that only describes a
+   secret stays too (`hasSecret`, `readSecret`, `maxTokens`, `token_type`),
+   and so does a value of true, false, null or a bare number: those are the
+   login diagnostics a report needs. The separator is whatever a log line, a
+   query string or JSON (escaped or not) puts there, a line break after it
+   included, and the value runs to its closing quote when quoted (to the end
+   of the line when that quote never comes), to its matching bracket when it
+   is an array or an object, else to the next space, comma, brace, quote,
+   backslash or `&`. A label that is not a secret is stepped over, never its
+   value, so a secret inside it (`url=…?token=…`) is still found. */
+const SECRET_WORDS = new Set(['secret', 'secrets', 'token', 'tokens', 'password', 'passwords', 'passwd', 'pwd',
+  'passphrase', 'preimage', 'preimages', 'mnemonic', 'privkey', 'nsec', 'credential', 'credentials', 'seed', 'seedphrase'])
+const FUSED_WORDS = ['secret', 'token', 'password', 'passphrase', 'preimage', 'mnemonic', 'phrase']
+const FUSED_HEADS = new Set(['client', 'access', 'refresh', 'api', 'auth', 'nwc', 'session', 'bearer', 'id', 'csrf', 'app',
+  'private', 'wallet', 'recovery', 'master', 'shared', 'bot', 'user', 'seed', 'backup', 'signer', 'bunker'])
+const KEY_QUALIFIER = new Set(['private', 'priv', 'secret', 'api', 'nwc', 'client', 'signing', 'sk', 'access', 'auth',
+  'session', 'wallet', 'master', 'encryption', 'shared', 'conversation'])
+const PHRASE_QUALIFIER = new Set(['seed', 'recovery', 'backup', 'secret', 'wallet', 'mnemonic'])
+const DESCRIBES_HEAD = new Set(['has', 'is', 'read', 'get', 'set', 'max', 'min', 'num', 'count', 'total', 'use', 'should',
+  'can', 'needs', 'show', 'store', 'drop', 'clear', 'wrap', 'unwrap', 'no', 'with', 'without', 'missing', 'valid', 'invalid'])
+const DESCRIBES_TAIL = new Set(['type', 'types', 'count', 'length', 'len', 'size', 'ttl', 'expires', 'expiry', 'kind', 'format', 'state', 'status'])
 function isSecretLabel(label) {
   const parts = label.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_-]+/).filter(Boolean)
-  if (parts.some((p) => p.startsWith('pub'))) return false
+  if (parts.length > 1 && (DESCRIBES_HEAD.has(parts[0]) || DESCRIBES_TAIL.has(parts[parts.length - 1]))) return false
+  const pub = parts.some((p) => p.startsWith('pub'))
   return parts.some((p, i) =>
-    SECRET_PART.test(p) || p === 'seed' || p === 'pwd' ||
-    (p === 'key' && parts.some((q, j) => j !== i && KEY_QUALIFIER.has(q))) ||
-    (p.length > 3 && p.endsWith('key') && KEY_QUALIFIER.has(p.slice(0, -3))))
+    SECRET_WORDS.has(p) ||
+    FUSED_WORDS.some((w) => p.length > w.length && (p.endsWith(w) || p.endsWith(`${w}s`)) && FUSED_HEADS.has(p.slice(0, p.lastIndexOf(w)))) ||
+    (p === 'phrase' && parts.some((q, j) => j !== i && PHRASE_QUALIFIER.has(q))) ||
+    (!pub && p === 'key' && parts.some((q, j) => j !== i && KEY_QUALIFIER.has(q))) ||
+    (!pub && p.length > 3 && p.endsWith('key') && KEY_QUALIFIER.has(p.slice(0, -3))))
 }
-const LABELLED_SRC = `(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_-]{0,63})(\\\\?["']?[ \\t]*[:=][ \\t]*)` +
-  `(?:(\\\\?")((?:(?!\\\\?").)*)(\\\\?")?|(\\\\?')((?:(?!\\\\?').)*)(\\\\?')?|([^\\s"',}&\\\\]+))`
+const LABELLED_SRC = `(?<![A-Za-z0-9_])([A-Za-z0-9_][A-Za-z0-9_-]{0,63})(\\\\?["']?[ \\t]*[:=]\\s*)` +
+  `(?:(\\\\?")((?:(?!\\\\?").)*)(\\\\?")?|(\\\\?')((?:(?!\\\\?').)*)(\\\\?')?|([\\[{])|([^\\s"',}&\\\\\\[{]+))`
+const PLAIN_VALUE = /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?)$/i
+// Where an array or object value that opens at `from` ends: its matching
+// bracket, else the end of the line.
+function bracketEnd(text, from) {
+  const stack = []
+  for (let i = from; i < text.length; i++) {
+    const c = text[i]
+    if (c === '\n') return i
+    if (c === '[' || c === '{') stack.push(c === '[' ? ']' : '}')
+    else if (c === ']' || c === '}') {
+      if (stack.pop() !== c) return i
+      if (!stack.length) return i + 1
+    }
+  }
+  return text.length
+}
 function scrubLabelled(text) {
   const re = new RegExp(LABELLED_SRC, 'g')
   let out = '', last = 0, m
   while ((m = re.exec(text))) {
-    const [whole, label, sep, dq, , dqEnd, sq, , sqEnd] = m
-    if (!isSecretLabel(label)) { re.lastIndex = m.index + label.length; continue }
-    const value = dq ? `${dq}[redacted]${dqEnd || ''}` : sq ? `${sq}[redacted]${sqEnd || ''}` : '[redacted]'
+    const [whole, label, sep, dq, , dqEnd, sq, , sqEnd, open, bare] = m
+    if (!isSecretLabel(label) || (bare && PLAIN_VALUE.test(bare))) { re.lastIndex = m.index + label.length; continue }
+    let end = m.index + whole.length
+    let value
+    if (open) {
+      end = bracketEnd(text, m.index + label.length + sep.length)
+      value = '[redacted]'
+    } else {
+      value = dq ? `${dq}[redacted]${dqEnd || ''}` : sq ? `${sq}[redacted]${sqEnd || ''}` : '[redacted]'
+    }
     out += text.slice(last, m.index) + label + sep + value
-    last = m.index + whole.length
+    last = end
+    re.lastIndex = end
   }
   return out + text.slice(last)
 }
@@ -170,11 +216,15 @@ const SECRETS = [
      were eaten (OnlyBoosts' "starter wallet open failed The account changed
      …"), while a site line of twelve Title Case or capitalised words does
      not occur. The blind spot left is a phrase that mixes them word by word. */
-  [new RegExp(`\\b[A-Za-z][a-z]{2,7}(?:${WORD_SEP}[a-z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
-  [new RegExp(`\\b[A-Z][a-z]{2,7}(?:${WORD_SEP}[A-Z][a-z]{2,7}){11,23}\\b`, 'g'), '[word list]'],
-  [new RegExp(`\\b[A-Z]{3,8}(?:${WORD_SEP}[A-Z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
+  [new RegExp(`${WORD_START}\\b[A-Za-z][a-z]{2,7}(?:${WORD_SEP}[a-z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
+  [new RegExp(`${WORD_START}\\b[A-Z][a-z]{2,7}(?:${WORD_SEP}[A-Z][a-z]{2,7}){11,23}\\b`, 'g'), '[word list]'],
+  [new RegExp(`${WORD_START}\\b[A-Z]{3,8}(?:${WORD_SEP}[A-Z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
   scrubLabelled,
-  [/\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/g, 'Bearer [token]'],
+  // An Authorization header's credentials, in any case. Basic's must have a
+  // digit, a capital or a symbol in it (base64 does), so "basic
+  // instructions" stays; nothing ordinary follows "bearer".
+  [/\b(Bearer|bearer|BEARER)\s+[A-Za-z0-9._~+/-]{8,}=*/g, '$1 [token]'],
+  [/\b(Basic|basic|BASIC)\s+(?=[A-Za-z0-9._~+/-]*[0-9A-Z._~+/])[A-Za-z0-9._~+/-]{8,}=*/g, '$1 [token]'],
   // An email address: the name goes, the domain stays. A Lightning address
   // has the same shape and goes the same way; the domain is the useful part.
   [/(?<![\w.+-])[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b/g, '[address]@$1'],
@@ -198,7 +248,10 @@ export function scrubForReport(text) {
   // Decoded until it stops changing, at most four times: a value encoded
   // three times went out whole when it was decoded twice (the Coordinator's
   // review, 2026-12-06).
-  let s = String(text ?? '')
+  // A labelled value is scrubbed before decoding as well as after: decoding
+  // turns `%2C`, `%20` or `%26` inside it into the very characters that end
+  // it (`password=p%40ss%2Cw0rd` left `,w0rd`).
+  let s = scrubLabelled(String(text ?? ''))
   for (let i = 0; i < 4; i++) {
     const next = percentDecode(s)
     if (next === s) break

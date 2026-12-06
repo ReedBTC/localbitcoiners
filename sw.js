@@ -322,7 +322,10 @@
 // lb-v121 (2026-12-06): the Coordinator's follow-ups: the bug report scrubs
 // any secret label, three encodings and joined or numbered phrases; a login
 // secret unreadable for an hour gives up; the sent message reads sentRef.
-const VERSION = 'lb-v121';
+// lb-v122 (2026-12-06): the Coordinator's re-check of the scrubber (encoded
+// delimiters, arrays, line breaks, Basic, more labels, fewer false blanks)
+// and a day's gap restarting the unreadable-secret count.
+const VERSION = 'lb-v122';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

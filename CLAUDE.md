@@ -119,7 +119,9 @@ Things that fail silently if missed:
   across page loads, give up (`giveUp` on the throw, `permanent`;
   `UNREADABLE_READS` / `UNREADABLE_SPAN_MS`), so a browser whose IndexedDB
   never works stops showing a logged-in stub on every visit. Any read that
-  could look, a store and a drop clear the count. A dump of either store is useless alone; a script live on the
+  could look, a store and a drop clear the count, and a failure more than a
+  day after the last starts it over (`UNREADABLE_GAP_MS`), so three brief
+  failures days apart never drop a good copy. A dump of either store is useless alone; a script live on the
   origin can unwrap it, which was already true of the sessionStorage copy.
   An extension login never had the problem, and an nsec login is still never
   persisted.
@@ -152,16 +154,22 @@ Send. Things that fail silently if missed:
   public repository), so every captured string goes through `scrubForReport`:
   wallet connection strings in every spelling (`nostrwalletconnect://`,
   percent-encoded), signer links, `nsec`/`ncryptsec`, invoices, LNURLs, a
-  Blossom `Nostr …` authorisation, a `Bearer` token, any run of 64+ hex,
-  recovery-phrase word lists (lower case, Title Case or capitals, one case
-  per run; joined by spaces, commas, + or -, or numbered), labelled secrets
-  (any name with a secret word among its parts: `clientSecret`,
-  `access_token`, `nwcSecret`, `x-api-key`, `preimage`, quoted, escaped or
-  inside a URL's query; a `key` only beside a private word, a `pub…` name
-  never, `scrubLabelled`), the name of an email or Lightning address (the
-  domain stays) and IPv4/IPv6 addresses. The text is percent-decoded until
-  it stops changing (at most four times), so an encoded signer link inside
-  another URL is caught whole (the Coordinator's blocker, 2026-12-06). The bug
+  Blossom `Nostr …` authorisation, a `Bearer` or `Basic` credential, any run
+  of 64+ hex, recovery-phrase word lists (lower case, Title Case or
+  capitals, one case per run; joined by spaces, commas, + or -, or numbered
+  "1." / "1)"; never a run right after "/" or "-", a URL path), labelled
+  secrets (`scrubLabelled`: a name with a secret word as one of its parts,
+  `clientSecret`, `access_token`, `nwcSecret`, `x-api-key`, `preimage`;
+  a `key` only beside a private word and never in a `pub…` name; quoted,
+  escaped, an array or object to its matching bracket, after a line break,
+  inside a URL's query; while a name that only describes one, `hasSecret`,
+  `readSecret`, `maxTokens`, `token_type`, and a value of true, false, null
+  or a number stay, being the login diagnostics a report needs), the name of
+  an email or Lightning address (the domain stays) and IPv4/IPv6 addresses.
+  Labelled values are scrubbed before decoding and again after; the text is
+  percent-decoded until it stops changing (at most four times), so an
+  encoded signer link inside another URL is caught whole (the Coordinator's
+  blocker, 2026-12-06). The bug
   watcher redacts nsec again; this is the first line. A new secret shape
   goes there with a case in `test-bug-report.mjs`. A report's screenshot is
   uploaded with a single-use key, as its note is signed.

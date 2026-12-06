@@ -174,19 +174,27 @@ let generation = 0
 // least UNREADABLE_SPAN_MS the throw says to give up (`giveUp`), which the
 // restore answers `permanent`. An hour, so a burst of reloads during one
 // passing failure never reaches it. Any read that could look, any store and
-// any drop clears the count.
+// any drop clears the count, and a failure more than UNREADABLE_GAP_MS after
+// the last one starts it over (the Coordinator's re-check: nothing else
+// clears a lone failure from days ago, and three brief ones a week apart
+// must not drop a good copy). A visitor whose IndexedDB always fails but
+// who comes back only once a day is never given up on; a sign-gated tap
+// still ends that stub, as before.
 const UNREADABLE_KEY = 'lb_nostr_nip46_unreadable_v1'
 export const UNREADABLE_READS = 3
 export const UNREADABLE_SPAN_MS = 60 * 60 * 1000
+export const UNREADABLE_GAP_MS = 24 * 60 * 60 * 1000
 function clearUnreadable() {
   try { localStorage.removeItem(UNREADABLE_KEY) } catch {}
 }
 function noteUnreadable(now) {
   let streak = null
   try { streak = JSON.parse(localStorage.getItem(UNREADABLE_KEY) || 'null') } catch {}
-  const first = Number(streak?.first) > 0 && Number(streak.first) <= now ? Number(streak.first) : now
-  const count = (Number(streak?.count) > 0 ? Number(streak.count) : 0) + 1
-  try { localStorage.setItem(UNREADABLE_KEY, JSON.stringify({ first, count })) } catch {}
+  const prevFirst = Number(streak?.first), prevLast = Number(streak?.last ?? streak?.first)
+  const fresh = !(prevFirst > 0 && prevFirst <= now && prevLast >= prevFirst && prevLast <= now && now - prevLast <= UNREADABLE_GAP_MS)
+  const first = fresh ? now : prevFirst
+  const count = fresh ? 1 : (Number(streak?.count) > 0 ? Number(streak.count) : 0) + 1
+  try { localStorage.setItem(UNREADABLE_KEY, JSON.stringify({ first, last: now, count })) } catch {}
   return count >= UNREADABLE_READS && now - first >= UNREADABLE_SPAN_MS
 }
 

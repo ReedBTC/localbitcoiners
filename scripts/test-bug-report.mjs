@@ -167,7 +167,7 @@ check('the Coordinator\'s follow-up f (LB, 2026-12-06): any secret label, quoted
   assert.equal(bl.scrubForReport(`see ${thrice}`), 'see [signer link]')
   const words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split(' ')
   for (const t of [words.join('+'), words.join('-'), words.map((w, i) => `${i + 1}. ${w}`).join(' '),
-    words.map((w, i) => `${i + 1}) ${w}`).join('\n'), words.map((w, i) => `${i + 1} ${w}`).join(' ')]) {
+    words.map((w, i) => `${i + 1}) ${w}`).join('\n'), words.map((w, i) => `${i + 1}: ${w}`).join(' ')]) {
     assert.ok(!/abandon|ability|accident/.test(bl.scrubForReport(t)), t)
   }
   // Names that are not secrets stay, and so do their values.
@@ -175,6 +175,28 @@ check('the Coordinator\'s follow-up f (LB, 2026-12-06): any secret label, quoted
     'status: 404, method: nip46, relay: wss://relay.example', 'key frames: 12, monkey=3']) {
     assert.equal(bl.scrubForReport(ok), ok, ok)
   }
+})
+
+check('the Coordinator\'s re-check of f (LB, 2026-12-06): encoded delimiters, arrays, a line break, any-case credentials, more labels, and no new blanks', () => {
+  const cases = [
+    ['password=p%40ss%2Cw0rd', 'password=[redacted]'],
+    ['token=ab%20cdef', 'token=[redacted]'],
+    ['"tokens":["abc123","def456"] next', '"tokens":[redacted] next'],
+    ['cfg={"secret":{"a":"b"}} after', 'cfg={"secret":[redacted]} after'],
+    ['password:\n  hunter2', 'password:\n  [redacted]'],
+    ['authorization: bearer abcdefgh12345', 'authorization: bearer [token]'],
+    ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: Basic [token]'],
+    ['publishToken=pt123 pubkey_secret=ps456 _token=u789 2fa_secret=tf000', 'publishToken=[redacted] pubkey_secret=[redacted] _token=[redacted] 2fa_secret=[redacted]'],
+    ['seedphrase=sp111 recovery_phrase="rp 222" accesstoken=f1 clientsecret=f2 secretkey=f3',
+      'seedphrase=[redacted] recovery_phrase="[redacted]" accesstoken=[redacted] clientsecret=[redacted] secretkey=[redacted]'],
+  ]
+  for (const [text, want] of cases) assert.equal(bl.scrubForReport(text), want)
+  for (const ok of [
+    '/episodes/why-local-bitcoin-meetups-matter-more-than-ever-for-your-town-and-state-today',
+    'step 1 failed relay 2 timeout then 3 retry while 4 waiting for 5 network and 6 later then 7 again',
+    'hasSecret: false, readSecret: transient, maxTokens: 300, token_type: bearer, insecure=false, tokens: 5',
+    'basic instructions here', 'phrase: hello world',
+  ]) assert.equal(bl.scrubForReport(ok), ok, ok)
 })
 
 check('ordinary text is left alone', () => {

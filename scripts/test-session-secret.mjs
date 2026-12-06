@@ -23,7 +23,7 @@ import path from 'node:path'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => readFileSync(path.join(root, p), 'utf8')
-const { wrapSecret, unwrapSecret, readSecret, dropSecret, UNREADABLE_READS, UNREADABLE_SPAN_MS } = await import(path.join(root, 'login-widget/src/lib/secretAtRest.js'))
+const { wrapSecret, unwrapSecret, readSecret, dropSecret, UNREADABLE_READS, UNREADABLE_SPAN_MS, UNREADABLE_GAP_MS } = await import(path.join(root, 'login-widget/src/lib/secretAtRest.js'))
 
 let n = 0
 function test(name, fn) { return Promise.resolve().then(fn).then(() => { n++; console.log('ok', name) }) }
@@ -170,8 +170,13 @@ await test('a read that fails every time for an hour gives up; any read that loo
     store.set('lb_nostr_nip46_secret_v1', blob)
     assert.equal(await giveUp(), false, 'counted from the start again')
     clock += 2 * UNREADABLE_SPAN_MS
-    assert.equal(await giveUp(), false, 'two failures, however far apart, are not three')
+    assert.equal(await giveUp(), false, 'two failures are not three')
     assert.equal(await giveUp(), true)
+    // A failure more than a day after the last starts the count over, so
+    // three brief failures days apart never drop a good copy.
+    dropSecret()
+    store.set('lb_nostr_nip46_secret_v1', blob)
+    for (let i = 0; i < 4; i++) { assert.equal(await giveUp(), false, `day ${i}`); clock += UNREADABLE_GAP_MS + 1 }
     // A drop (a logout) clears it too.
     dropSecret()
     store.set('lb_nostr_nip46_secret_v1', blob)
