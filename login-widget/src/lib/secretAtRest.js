@@ -165,6 +165,39 @@ async function wrappingKey(create) {
 // still the latest thing to touch the copy (see storeSecret).
 let generation = 0
 
+// ⚠️ A READ THAT NEVER SUCCEEDS MUST END SOMEWHERE (the Coordinator's review,
+// 2026-12-06). A read that could not look is `transient`, so a passing
+// failure keeps a good copy; but a browser whose IndexedDB fails EVERY time
+// left a returning visitor looking logged in on every visit, and only a
+// third tap that needed a signature ended it. So those failures are counted
+// across page loads, and after UNREADABLE_READS in a row spread over at
+// least UNREADABLE_SPAN_MS the throw says to give up (`giveUp`), which the
+// restore answers `permanent`. An hour, so a burst of reloads during one
+// passing failure never reaches it. Any read that could look, any store and
+// any drop clears the count, and a failure more than UNREADABLE_GAP_MS after
+// the last one starts it over (the Coordinator's re-check: nothing else
+// clears a lone failure from days ago, and three brief ones a week apart
+// must not drop a good copy). A visitor whose IndexedDB always fails but
+// who comes back only once a day is never given up on; a sign-gated tap
+// still ends that stub, as before.
+const UNREADABLE_KEY = 'lb_nostr_nip46_unreadable_v1'
+export const UNREADABLE_READS = 3
+export const UNREADABLE_SPAN_MS = 60 * 60 * 1000
+export const UNREADABLE_GAP_MS = 24 * 60 * 60 * 1000
+function clearUnreadable() {
+  try { localStorage.removeItem(UNREADABLE_KEY) } catch {}
+}
+function noteUnreadable(now) {
+  let streak = null
+  try { streak = JSON.parse(localStorage.getItem(UNREADABLE_KEY) || 'null') } catch {}
+  const prevFirst = Number(streak?.first), prevLast = Number(streak?.last ?? streak?.first)
+  const fresh = !(prevFirst > 0 && prevFirst <= now && prevLast >= prevFirst && prevLast <= now && now - prevLast <= UNREADABLE_GAP_MS)
+  const first = fresh ? now : prevFirst
+  const count = fresh ? 1 : (Number(streak?.count) > 0 ? Number(streak.count) : 0) + 1
+  try { localStorage.setItem(UNREADABLE_KEY, JSON.stringify({ first, last: now, count })) } catch {}
+  return count >= UNREADABLE_READS && now - first >= UNREADABLE_SPAN_MS
+}
+
 /** Keep the secret at rest. Best effort: a browser that refuses either
  *  store leaves no copy, and the session lasts the tab as it used to.
  *
@@ -186,6 +219,7 @@ export async function storeSecret(hex, stillWanted) {
     if (mine !== generation) return false
     if (typeof stillWanted === 'function' && !stillWanted()) return false
     localStorage.setItem(BLOB_KEY, JSON.stringify(blob))
+    clearUnreadable()
     return true
   } catch {
     return false
@@ -201,14 +235,23 @@ export async function storeSecret(hex, stillWanted) {
  *  answers "connection lost" now and then), or WebCrypto missing, says
  *  nothing about the copy; null there made the restore answer `permanent`,
  *  and the logout that follows deleted a good copy. The caller turns a
- *  throw into `transient`. */
+ *  throw into `transient`, or `permanent` when it carries `giveUp` (a read
+ *  that has failed every time for an hour; see UNREADABLE_READS). */
 export async function readSecret() {
   let raw = null
   try { raw = localStorage.getItem(BLOB_KEY) } catch { return null }
-  if (!raw) return null
+  if (!raw) { clearUnreadable(); return null }
   let blob
   try { blob = JSON.parse(raw) } catch { return null }
-  const key = await wrappingKey(false)
+  let key
+  try {
+    key = await wrappingKey(false)
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e))
+    err.giveUp = noteUnreadable(Date.now())
+    throw err
+  }
+  clearUnreadable()
   if (!key) return null
   return unwrapSecret(blob, key)
 }
@@ -223,4 +266,5 @@ export function hasSecret() {
 export function dropSecret() {
   generation++
   try { localStorage.removeItem(BLOB_KEY) } catch {}
+  clearUnreadable()
 }

@@ -144,6 +144,85 @@ check('the Coordinator\'s battery (LB, 2026-12-06): encoded signer links, addres
   assert.equal(bl.scrubForReport('50% done, %ZZ and %E2%82'), '50% done, %ZZ and %E2%82')
 })
 
+check('the Coordinator\'s follow-up f (LB, 2026-12-06): any secret label, quoted, escaped or in a URL; three encodings; phrases joined or numbered', () => {
+  const cases = [
+    ['access_token=abc123def&x=1', 'abc123def', 'access_token=[redacted]&x=1'],
+    ['{"secretKey":"s3cr3tvalue"}', 's3cr3tvalue', '{"secretKey":"[redacted]"}'],
+    ['nwcSecret=zzzq9', 'zzzq9', 'nwcSecret=[redacted]'],
+    ['{\\"clientSecret\\":\\"esc4ped\\"}', 'esc4ped', '{\\"clientSecret\\":\\"[redacted]\\"}'],
+    ['password: "hunter 2" next', 'hunter', 'password: "[redacted]" next'],
+    ["passphrase='two words'", 'two words', "passphrase='[redacted]'"],
+    ['x-api-key: k3yk3y', 'k3yk3y', 'x-api-key: [redacted]'],
+    ['refresh_token=r3fr3sh', 'r3fr3sh', 'refresh_token=[redacted]'],
+    ['Authorization: Bearer abcdefghijklmnop', 'abcdefghijklmnop', 'Authorization: Bearer [token]'],
+    ['url=https://x.example/cb?access_token=leak99&y=2', 'leak99', 'url=https://x.example/cb?access_token=[redacted]&y=2'],
+    ['cut off {"secretKey":"abc def', 'abc def', 'cut off {"secretKey":"[redacted]'],
+  ]
+  for (const [text, bit, want] of cases) {
+    const out = bl.scrubForReport(text)
+    assert.ok(!out.includes(bit), `${bit} survived: ${out}`)
+    assert.equal(out, want)
+  }
+  const thrice = encodeURIComponent(encodeURIComponent(encodeURIComponent(`bunker://${'ab'.repeat(32)}?secret=shortsecret99`)))
+  assert.equal(bl.scrubForReport(`see ${thrice}`), 'see [signer link]')
+  const words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split(' ')
+  for (const t of [words.join('+'), words.join('-'), words.map((w, i) => `${i + 1}. ${w}`).join(' '),
+    words.map((w, i) => `${i + 1}) ${w}`).join('\n'), words.map((w, i) => `${i + 1}: ${w}`).join(' ')]) {
+    assert.ok(!/abandon|ability|accident/.test(bl.scrubForReport(t)), t)
+  }
+  // Names that are not secrets stay, and so do their values.
+  for (const ok of ['pubkey=npub1xyz keysend=yes publicKey: npub1q', '{ commentAllowed: 255, descriptor: null, comment: "LocalBitcoinersEp039" }',
+    'status: 404, method: nip46, relay: wss://relay.example', 'key frames: 12, monkey=3']) {
+    assert.equal(bl.scrubForReport(ok), ok, ok)
+  }
+})
+
+check('the Coordinator\'s re-check of f (LB, 2026-12-06): encoded delimiters, arrays, a line break, any-case credentials, more labels, and no new blanks', () => {
+  const cases = [
+    ['password=p%40ss%2Cw0rd', 'password=[redacted]'],
+    ['token=ab%20cdef', 'token=[redacted]'],
+    ['"tokens":["abc123","def456"] next', '"tokens":[redacted] next'],
+    ['cfg={"secret":{"a":"b"}} after', 'cfg={"secret":[redacted]} after'],
+    ['password:\n  hunter2', 'password:\n  [redacted]'],
+    ['authorization: bearer abcdefgh12345', 'authorization: bearer [token]'],
+    ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: Basic [token]'],
+    ['publishToken=pt123 pubkey_secret=ps456 _token=u789 2fa_secret=tf000', 'publishToken=[redacted] pubkey_secret=[redacted] _token=[redacted] 2fa_secret=[redacted]'],
+    // A phrase's unquoted value is the rest of its line (the second re-check).
+    ['seedphrase=sp111 and more\nrecovery_phrase="rp 222" accesstoken=f1 clientsecret=f2 secretkey=f3',
+      'seedphrase=[redacted]\nrecovery_phrase="[redacted]" accesstoken=[redacted] clientsecret=[redacted] secretkey=[redacted]'],
+  ]
+  for (const [text, want] of cases) assert.equal(bl.scrubForReport(text), want)
+  for (const ok of [
+    '/episodes/why-local-bitcoin-meetups-matter-more-than-ever-for-your-town-and-state-today',
+    'step 1 failed relay 2 timeout then 3 retry while 4 waiting for 5 network and 6 later then 7 again',
+    'hasSecret: false, readSecret: transient, maxTokens: 300, token_type: bearer, insecure=false, tokens: 5',
+    'basic instructions here', 'phrase: hello world',
+  ]) assert.equal(bl.scrubForReport(ok), ok, ok)
+})
+
+check('the Coordinator\'s second re-check (LB, 2026-12-06): a labelled phrase whole, a number that is a password, quoted brackets, an empty value', () => {
+  const words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'
+  for (const t of [`mnemonic: ${words}`, `seed=${words}`, `passphrase: ${words}`, `"mnemonic": ${words}`, `recovery_phrase=${words.split(' ').slice(0, 6).join(' ')}`]) {
+    const out = bl.scrubForReport(t)
+    for (const w of words.split(' ')) assert.ok(!new RegExp(`\\b${w}\\b`).test(out), `${w} survived: ${out}`)
+  }
+  assert.equal(bl.scrubForReport('password=123456'), 'password=[redacted]')
+  assert.equal(bl.scrubForReport('password: 12345678'), 'password: [redacted]')
+  assert.equal(bl.scrubForReport('pwd: 0000'), 'pwd: [redacted]')
+  assert.equal(bl.scrubForReport('{"secrets":{"a":"x}yLEAKY"}} after'), '{"secrets":[redacted]} after')
+  assert.equal(bl.scrubForReport('token:\npassword: hunter2'), 'token:\npassword: [redacted]')
+  // The third re-check: a value on the next line that only looks like a label
+  // is still the value, and a phrase numbered one word per line is a phrase.
+  assert.equal(bl.scrubForReport('token:\n  dGVzdHRva2VuMTIz=='), 'token:\n  [redacted]')
+  assert.equal(bl.scrubForReport('secret:\n  abc:def'), 'secret:\n  [redacted]')
+  for (const t of [words.split(' ').map((w, i) => `${i + 1} ${w}`).join('\n'), words.split(' ').map((w, i) => `${i + 1}\t${w}`).join('\r\n')]) {
+    assert.ok(!/abandon|ability|accident/.test(bl.scrubForReport(t)), t)
+  }
+  const steps = 'step 1 failed relay 2 timeout then 3 retry while 4 waiting for 5 network and 6 later then 7 again'
+  assert.equal(bl.scrubForReport(steps), steps, 'bare counts mid-line are not numbering')
+  assert.equal(bl.scrubForReport('tokens: 5, maxTokens: 300, hasSecret: false'), 'tokens: 5, maxTokens: 300, hasSecret: false')
+})
+
 check('ordinary text is left alone', () => {
   // A Lightning address loses its name and keeps its provider (an address
   // and an email look alike); the rest of the line stands.

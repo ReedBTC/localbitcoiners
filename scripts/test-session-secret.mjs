@@ -23,7 +23,7 @@ import path from 'node:path'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => readFileSync(path.join(root, p), 'utf8')
-const { wrapSecret, unwrapSecret, readSecret } = await import(path.join(root, 'login-widget/src/lib/secretAtRest.js'))
+const { wrapSecret, unwrapSecret, readSecret, dropSecret, UNREADABLE_READS, UNREADABLE_SPAN_MS, UNREADABLE_GAP_MS } = await import(path.join(root, 'login-widget/src/lib/secretAtRest.js'))
 
 let n = 0
 function test(name, fn) { return Promise.resolve().then(fn).then(() => { n++; console.log('ok', name) }) }
@@ -113,7 +113,7 @@ await test('the session wiring: save stores the copy, clear drops it, restore fa
   // The fallback runs only when the tab's copy is missing, and a missing
   // at-rest copy is still 'permanent'.
   // A read that could not look is 'transient', so the copy survives it.
-  assert.match(nip46, /if \(!isHex64\(clientSecret\)\) \{\s*\n[^]*?try \{ clientSecret = await readSecret\(\) \} catch \{ return \{ kind: 'transient' \} \}\s*\n\s*if \(!isHex64\(clientSecret\)\) return \{ kind: 'permanent' \}/)
+  assert.match(nip46, /if \(!isHex64\(clientSecret\)\) \{\s*\n[^]*?try \{ clientSecret = await readSecret\(\) \} catch \(e\) \{ return \{ kind: e\?\.giveUp \? 'permanent' : 'transient' \} \}\s*\n\s*if \(!isHex64\(clientSecret\)\) return \{ kind: 'permanent' \}/)
   // sessionStorage is re-seeded from it.
   assert.match(nip46, /sessionStorage\.setItem\(NIP46_SECRET_KEY, clientSecret\)/)
 })
@@ -142,6 +142,47 @@ await test('a read that could not look throws; no copy, or one that does not par
     store.set('lb_nostr_nip46_secret_v1', JSON.stringify({ v: 1, iv: 'AAAA', ct: 'AAAA' }))
     await assert.rejects(readSecret(), /IndexedDB unavailable/, 'IndexedDB failing is not "no copy"')
   } finally {
+    if (saved.ls === undefined) delete globalThis.localStorage; else globalThis.localStorage = saved.ls
+    if (saved.idb !== undefined) globalThis.indexedDB = saved.idb
+  }
+})
+
+await test('a read that fails every time for an hour gives up; any read that looks starts over', async () => {
+  const store = new Map()
+  const saved = { ls: globalThis.localStorage, idb: globalThis.indexedDB, now: Date.now }
+  globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }
+  let clock = 1_800_000_000_000
+  Date.now = () => clock
+  const blob = JSON.stringify({ v: 1, iv: 'AAAA', ct: 'AAAA' })
+  const giveUp = async () => { try { await readSecret(); return 'read' } catch (e) { return !!e.giveUp } }
+  try {
+    assert.equal(UNREADABLE_READS, 3)
+    assert.equal(UNREADABLE_SPAN_MS, 3_600_000)
+    delete globalThis.indexedDB
+    store.set('lb_nostr_nip46_secret_v1', blob)
+    // A burst of reloads inside the hour never gives up, however many.
+    for (let i = 0; i < 10; i++) { assert.equal(await giveUp(), false, `burst ${i}`); clock += 60_000 }
+    clock += UNREADABLE_SPAN_MS
+    assert.equal(await giveUp(), true, 'three or more in a row over an hour')
+    // A read that could look (here: no copy at all) clears the count.
+    store.delete('lb_nostr_nip46_secret_v1')
+    assert.equal(await readSecret(), null)
+    store.set('lb_nostr_nip46_secret_v1', blob)
+    assert.equal(await giveUp(), false, 'counted from the start again')
+    clock += 2 * UNREADABLE_SPAN_MS
+    assert.equal(await giveUp(), false, 'two failures are not three')
+    assert.equal(await giveUp(), true)
+    // A failure more than a day after the last starts the count over, so
+    // three brief failures days apart never drop a good copy.
+    dropSecret()
+    store.set('lb_nostr_nip46_secret_v1', blob)
+    for (let i = 0; i < 4; i++) { assert.equal(await giveUp(), false, `day ${i}`); clock += UNREADABLE_GAP_MS + 1 }
+    // A drop (a logout) clears it too.
+    dropSecret()
+    store.set('lb_nostr_nip46_secret_v1', blob)
+    assert.equal(await giveUp(), false)
+  } finally {
+    Date.now = saved.now
     if (saved.ls === undefined) delete globalThis.localStorage; else globalThis.localStorage = saved.ls
     if (saved.idb !== undefined) globalThis.indexedDB = saved.idb
   }

@@ -11,7 +11,7 @@
  * the podcasters' tooling (Helipad, etc.) parses our boosts like any other.
  */
 
-import { sliceOutsideMentions, sliceKeepingLinks, sliceBytes, mentionedPubkeys, wellFormed } from '../../../assets/js/mention-search.js'
+import { sliceOutsideMentions, sliceKeepingLinks, sliceBytes, mentionedPubkeys, wellFormed, isLeadSurrogate } from '../../../assets/js/mention-search.js'
 import { splitGif } from './gif.js'
 
 const TLV_BOOSTAGRAM = 7629169  // Podcasting 2.0 TLV record for the boostagram JSON
@@ -113,7 +113,7 @@ export function sanitizeSenderName(value) {
     .trim()
   // Never half an emoji: a lone surrogate in the TLV's JSON makes Helipad
   // refuse the whole boostagram (see sliceOutsideMentions).
-  const n = /[\ud800-\udbff]/.test(s.charAt(MAX_SENDER_NAME_CHARS - 1)) ? MAX_SENDER_NAME_CHARS - 1 : MAX_SENDER_NAME_CHARS
+  const n = isLeadSurrogate(s.charCodeAt(MAX_SENDER_NAME_CHARS - 1)) ? MAX_SENDER_NAME_CHARS - 1 : MAX_SENDER_NAME_CHARS
   return s.slice(0, n).trim()
 }
 
