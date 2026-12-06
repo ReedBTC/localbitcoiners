@@ -307,7 +307,9 @@
 // lb-v114 (2026-12-06): the second review: no split emoji anywhere
 // (wellFormed), a mention glued to a link is none, a deletion that grows
 // the text is measured, the boost's identity controls lock during the press.
-const VERSION = 'lb-v114';
+// lb-v115 (2026-12-06): the GIF picker's starter words are what boosters here
+// actually say (thank you, great job, salute, love, zap, cheers, lfg, bullish).
+const VERSION = 'lb-v115';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;
