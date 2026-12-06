@@ -17,7 +17,7 @@ import {
 } from '../login-widget/src/lib/voiceMessage.js'
 import { buildShowSiteNoteTemplate, buildEpisodeBoostShareTemplate, SHOW_NOTE_MAX_MESSAGE } from '../login-widget/src/lib/boostagram.js'
 import { validateShowBoostTemplate } from '../functions/api/sign-boost.js'
-import { voiceSaveName } from '../assets/js/voice-player.js'
+import { voiceSaveName, waveformPeaks, poolPeaks, barsFor, WAVE_BARS, WAVE_RES } from '../assets/js/voice-player.js'
 import { mediaKindOf } from '../assets/js/note-media.js'
 
 let passed = 0
@@ -104,6 +104,38 @@ ok('voiceFilename names the episode when there is one', () => {
   assert.equal(voiceFilename(106), 'local-bitcoiners-voice-boost-ep106.mp3')
   assert.equal(voiceFilename(7), 'local-bitcoiners-voice-boost-ep007.mp3')
   assert.equal(voiceFilename(null), 'local-bitcoiners-voice-boost.mp3')
+})
+ok('waveformPeaks: one bar per slice, loudest at 1, quiet lifted, silence flat', () => {
+  // Four seconds at 8 kHz: silent, quiet, loud, quiet.
+  const rate = 8000
+  const samples = new Float32Array(rate * 4)
+  for (let i = 0; i < samples.length; i++) {
+    const amp = [0, 0.1, 0.8, 0.1][Math.floor(i / rate)]
+    samples[i] = amp * Math.sin(i / 3)
+  }
+  const peaks = waveformPeaks(samples, 8)
+  assert.equal(peaks.length, 8)
+  assert.equal(Math.max(...peaks), 1)
+  assert.ok(peaks[0] < peaks[2] && peaks[2] < peaks[4], peaks.join(' '))
+  assert.ok(Math.abs(peaks[4] - peaks[5]) < 0.05 && Math.abs(peaks[2] - peaks[6]) < 0.05, peaks.join(' '))
+  // Quiet speech still shows: a tenth of the loudest draws well over a tenth.
+  assert.ok(peaks[2] > 0.3, String(peaks[2]))
+  // Silence and an empty clip are the floor, never zero-height bars.
+  assert.ok(peaks[0] > 0 && peaks[0] === peaks[1], peaks.join(' '))
+  const empty = waveformPeaks(new Float32Array(0))
+  assert.equal(empty.length, WAVE_BARS)
+  assert.ok(empty.every((p) => p === empty[0] && p > 0))
+  assert.ok(waveformPeaks(new Float32Array(100)).every((p) => p === empty[0]))
+})
+ok('a player draws one bar per 6 px, pooled from the finer peaks by their loudest', () => {
+  assert.equal(barsFor(0), WAVE_BARS)
+  assert.equal(barsFor(60), 24)
+  assert.equal(barsFor(300), 50)
+  assert.equal(barsFor(5000), WAVE_RES)
+  assert.deepEqual(poolPeaks([0.2, 0.9, 0.3, 0.4], 2), [0.9, 0.4])
+  assert.equal(poolPeaks(Array(WAVE_RES).fill(0.5), 50).length, 50)
+  assert.deepEqual(poolPeaks([0.5], 3), [0.5, 0.5, 0.5])
+  assert.equal(poolPeaks([], 4).length, 4)
 })
 ok('voiceSaveName shortens a Blossom hash and keeps other names', () => {
   assert.equal(voiceSaveName(CLIP), 'voice-boost-2973aed9.mp3')

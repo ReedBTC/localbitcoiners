@@ -184,14 +184,16 @@ a.note-meta-ep:focus-visible { color: var(--brand-d, #d97b0e); text-decoration: 
 }
 .note-media video { min-width: min(100%, 280px); }
 
-/* A voice boost (or any audio link): voice-player.js. One row, wide enough
-   for a seek bar a host can hit while reading boosts on the show. Inside a
+/* A voice boost (or any audio link): voice-player.js. One row across the
+   card's text column (Reed, 2026-12-06), so the waveform a host seeks on
+   while reading boosts on the show is as wide as the card allows. Inside a
    pre-wrap body, so white-space is reset and the row is a flex box. */
 .voice-clip {
   display: flex;
   align-items: center;
   gap: 0.6rem;
-  width: min(100%, 420px);
+  box-sizing: border-box;
+  width: 100%;
   margin: 0.45rem 0;
   padding: 0.55rem 0.65rem;
   border: 1px solid var(--border);
@@ -256,34 +258,45 @@ a.note-meta-ep:focus-visible { color: var(--brand-d, #d97b0e); text-decoration: 
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.voice-clip .vc-track {
+.voice-clip .vc-wave {
   position: relative;
   display: block;
-  height: 6px;
+  height: 30px;
+}
+/* The bars: the muted row, and the played row laid over it and clipped to
+   the position (voice-player.js sets the clip-path). */
+.voice-clip .vc-bars {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+}
+.voice-clip .vc-bars > span {
+  flex: 1 1 0;
+  min-width: 1px;
   border-radius: 999px;
   background: var(--border);
+  background: color-mix(in srgb, var(--muted) 42%, var(--cream-d));
+  transition: height 0.25s ease;
 }
-.voice-clip .vc-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 0;
-  border-radius: inherit;
-  background: var(--orange);
-}
-/* The range input is the seek control, laid over the bar and invisible, with
-   a taller hit area than the bar it covers. */
+.voice-clip .vc-played { clip-path: inset(0 100% 0 0); }
+.voice-clip .vc-played > span { background: var(--brand-d); }
+/* The range input is the seek control, laid over the waveform and
+   invisible. */
 .voice-clip .vc-seek {
   position: absolute;
   left: 0;
   right: 0;
-  top: -8px;
+  top: 0;
   width: 100%;
-  height: 22px;
+  height: 100%;
   margin: 0;
   opacity: 0;
   cursor: pointer;
 }
-.voice-clip .vc-track:has(.vc-seek:focus-visible) { outline: 2px solid var(--orange); outline-offset: 3px; }
+.voice-clip .vc-wave:has(.vc-seek:focus-visible) { outline: 2px solid var(--orange); outline-offset: 3px; }
 .link-preview-slot[hidden] { display: none; }
 a.link-preview {
   display: flex;

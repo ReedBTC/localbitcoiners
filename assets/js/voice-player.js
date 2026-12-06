@@ -5,12 +5,18 @@
  * cached); link-preview.js#buildMediaEl hands it every link that
  * note-media.js#mediaKindOf calls 'audio'. Built for the hosts reading boosts
  * on the show from a browser tab (Reed, 2026-11-28): one big play button, a
- * seek bar that moves smoothly, the time, and a Save button that downloads
- * the file for Riverside's media board.
+ * waveform that is also the seek bar (Reed, 2026-12-06, after seeing Wisp's
+ * and Primal's players: it tells a reader there is something to play), the
+ * time, and a Save button that downloads the file for Riverside's media
+ * board. The box spans the card's text column.
  *
  * Things that fail silently if missed:
- *   - Nothing is fetched until the card nears the viewport (metadata only, for
- *     the duration) or until play: a wall of cards is not a wall of downloads.
+ *   - Nothing is fetched until the card nears the viewport or until play. Near
+ *     the viewport the clip is fetched once per page (a 3:00 clip at 64 kbps is
+ *     ~1.4 MB) and decoded in the browser for the waveform, which is why a
+ *     file over WAVE_MAX_BYTES (a pasted episode .mp3) keeps flat bars: a wall
+ *     of cards is not a wall of downloads. The waveform is decoded with an
+ *     OfflineAudioContext, which needs no user gesture and plays nothing.
  *   - One clip plays at a time on the page; starting one pauses the last.
  *   - Save fetches the file into a blob first. The `download` attribute is
  *     ignored cross-origin, and a plain link would open the browser's own
@@ -54,6 +60,118 @@ export function voiceSaveName(url) {
   const m = /^([0-9a-f]{64})(\.[a-z0-9]{2,5})$/i.exec(name)
   if (m) return `voice-boost-${m[1].slice(0, 8)}${m[2].toLowerCase()}`
   return name || 'voice-boost.mp3'
+}
+
+// ── The waveform ────────────────────────────────────────────────────
+// The clip is measured once at WAVE_RES slices, each the RMS of its slice,
+// scaled to the loudest and lifted by a square root so quiet speech still
+// shows. A player draws one bar per BAR_SLOT_PX of its width (barsFor),
+// pooled from those slices, and redraws when its width changes, so a bar
+// looks the same on a phone and on a wide card. Flat bars stand in until the
+// clip is decoded, and for good when it cannot be.
+export const WAVE_BARS = 64
+export const WAVE_RES = 240
+const BAR_SLOT_PX = 6
+const WAVE_FLOOR = 0.12
+const WAVE_MAX_BYTES = 5 * 1024 * 1024
+
+export function barsFor(width) {
+  const w = Number(width) || 0
+  if (w <= 0) return WAVE_BARS
+  return Math.max(24, Math.min(WAVE_RES, Math.floor(w / BAR_SLOT_PX)))
+}
+
+// n bars from finer peaks, each the loudest slice it covers.
+export function poolPeaks(peaks, n) {
+  const src = Array.isArray(peaks) ? peaks : []
+  if (!src.length || n <= 0) return Array(Math.max(0, n)).fill(WAVE_FLOOR)
+  const out = []
+  for (let b = 0; b < n; b++) {
+    const from = Math.floor((b * src.length) / n)
+    const to = Math.max(from + 1, Math.floor(((b + 1) * src.length) / n))
+    let top = 0
+    for (let i = from; i < to && i < src.length; i++) top = Math.max(top, src[i])
+    out.push(top)
+  }
+  return out
+}
+
+export function waveformPeaks(samples, bars = WAVE_BARS) {
+  const n = samples?.length || 0
+  if (!n) return Array(bars).fill(WAVE_FLOOR)
+  const out = []
+  for (let b = 0; b < bars; b++) {
+    const from = Math.floor((b * n) / bars)
+    const to = Math.max(from + 1, Math.floor(((b + 1) * n) / bars))
+    let sum = 0
+    let count = 0
+    // Every fourth sample is plenty for a bar a few pixels wide.
+    for (let i = from; i < to && i < n; i += 4) {
+      const v = Number(samples[i]) || 0
+      sum += v * v
+      count++
+    }
+    out.push(count ? Math.sqrt(sum / count) : 0)
+  }
+  const top = Math.max(...out)
+  return out.map((v) => (top > 0 ? Math.max(WAVE_FLOOR, Math.sqrt(v / top)) : WAVE_FLOOR))
+}
+
+// The clip's bytes, or null past WAVE_MAX_BYTES (read in chunks, since a
+// host may not say the length).
+async function fetchCapped(url) {
+  const res = await fetch(url, { mode: 'cors' })
+  if (!res.ok) return null
+  const said = Number(res.headers.get('content-length'))
+  if (said > WAVE_MAX_BYTES) { try { await res.body?.cancel() } catch {} return null }
+  const reader = res.body?.getReader?.()
+  if (!reader) {
+    const buf = await res.arrayBuffer()
+    return buf.byteLength > WAVE_MAX_BYTES ? null : buf
+  }
+  const chunks = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > WAVE_MAX_BYTES) { try { await reader.cancel() } catch {} return null }
+    chunks.push(value)
+  }
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const c of chunks) { out.set(c, at); at += c.byteLength }
+  return out.buffer
+}
+
+// { peaks, duration } per URL, once per page; null when the clip cannot be
+// fetched or decoded (the bars stay flat and the player still plays).
+const waveByUrl = new Map()
+function loadWave(url) {
+  if (!waveByUrl.has(url)) {
+    waveByUrl.set(url, (async () => {
+      const Ctx = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext
+      if (!Ctx) return null
+      const bytes = await fetchCapped(url)
+      if (!bytes) return null
+      const ctx = new Ctx(1, 1, 44100)
+      // Older Safari has only the callback form.
+      const buf = await new Promise((resolve, reject) => {
+        const p = ctx.decodeAudioData(bytes, resolve, reject)
+        if (p && typeof p.then === 'function') p.then(resolve, reject)
+      })
+      return { peaks: waveformPeaks(buf.getChannelData(0), WAVE_RES), duration: buf.duration }
+    })().catch(() => null))
+  }
+  return waveByUrl.get(url)
+}
+
+function fillBars(layer, peaks) {
+  layer.replaceChildren(...peaks.map((p) => {
+    const bar = document.createElement('span')
+    bar.style.height = `${Math.round(p * 100)}%`
+    return bar
+  }))
 }
 
 let playing = null
@@ -123,10 +241,29 @@ export function buildVoicePlayer(url) {
   time.className = 'vc-time'
   head.append(label, time)
 
+  // Two identical rows of bars: the muted one, and the played one over it,
+  // clipped to the position.
   const track = document.createElement('span')
-  track.className = 'vc-track'
+  track.className = 'vc-wave'
+  const bars = document.createElement('span')
+  bars.className = 'vc-bars'
+  bars.setAttribute('aria-hidden', 'true')
   const fill = document.createElement('span')
-  fill.className = 'vc-fill'
+  fill.className = 'vc-bars vc-played'
+  fill.setAttribute('aria-hidden', 'true')
+  // Drawn for the track's width once it has one (cards are built off-screen).
+  let fine = null
+  let drawn = 0
+  function draw(force = false) {
+    const n = barsFor(track.clientWidth)
+    if (n === drawn && !force) return
+    const peaks = fine ? poolPeaks(fine, n) : Array(n).fill(WAVE_FLOOR)
+    fillBars(bars, peaks)
+    fillBars(fill, peaks)
+    drawn = n
+  }
+  draw()
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => draw()).observe(track)
   const seek = document.createElement('input')
   seek.type = 'range'
   seek.className = 'vc-seek'
@@ -135,7 +272,7 @@ export function buildVoicePlayer(url) {
   seek.step = '1'
   seek.value = '0'
   seek.setAttribute('aria-label', 'Position in the voice message')
-  track.append(fill, seek)
+  track.append(bars, fill, seek)
   main.append(head, track)
 
   const save = document.createElement('button')
@@ -147,14 +284,16 @@ export function buildVoicePlayer(url) {
 
   box.append(play, main, save, audio)
 
-  const duration = () => (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0)
+  // The decoded length stands in until the element knows its own.
+  let decoded = 0
+  const duration = () => (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : decoded)
   let started = false
   let frame = 0
 
   function paint() {
     const d = duration()
     const frac = d ? Math.min(1, audio.currentTime / d) : 0
-    fill.style.width = `${(frac * 100).toFixed(2)}%`
+    fill.style.clipPath = `inset(0 ${(100 - frac * 100).toFixed(2)}% 0 0)`
     if (document.activeElement !== seek) seek.value = String(Math.round(frac * 1000))
     time.textContent = started ? `${clock(audio.currentTime)} / ${d ? clock(d) : '–:––'}` : (d ? clock(d) : '')
   }
@@ -217,9 +356,17 @@ export function buildVoicePlayer(url) {
   save.addEventListener('click', () => saveClip(url, save))
 
   whenNear(box, () => {
-    if (audio.readyState > 0) return
-    audio.preload = 'metadata'
-    audio.load()
+    if (audio.readyState === 0) {
+      audio.preload = 'metadata'
+      audio.load()
+    }
+    loadWave(url).then((wave) => {
+      if (!wave) return
+      fine = wave.peaks
+      draw(true)
+      if (Number.isFinite(wave.duration) && wave.duration > 0) decoded = wave.duration
+      paint()
+    })
   })
 
   return box

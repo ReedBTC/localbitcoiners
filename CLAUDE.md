@@ -543,7 +543,16 @@ The clip is a 64 kbps mono MP3 on blossom.primal.net (Reed's call: long-term
 storage is not critical, the show plays them on air; a self-hosted Blossom
 server is tabled for the OnlyBoosts version), and the cards play it
 (`assets/js/voice-player.js`, built for the hosts reading boosts from a
-browser tab: big play button, seek bar, Save for Riverside's media board).
+browser tab: big play button, a waveform that is the seek bar, Save for
+Riverside's media board; the box spans the card's text column). The
+waveform (Reed, 2026-12-06, after Wisp's and Primal's players) is decoded in
+the browser from the clip itself with an OfflineAudioContext once the card
+nears the viewport, once per page per URL, and skipped for a file over 5 MB
+(a pasted episode .mp3 keeps flat bars); one bar per 6 px of width, pooled
+from 240 measured slices (`waveformPeaks`, `poolPeaks`, `barsFor`, tested in
+`test-voice-message.mjs`). Kind-1 clients need nothing from us: Primal,
+Amethyst and Wisp all draw their own player for the bare .mp3 link (Reed's
+test, 2026-12-06).
 Things that fail silently if missed:
 
 - **The link rides in the MESSAGE, last, and the text yields to it**
