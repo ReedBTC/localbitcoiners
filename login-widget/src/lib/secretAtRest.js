@@ -136,7 +136,7 @@ function openDb() {
  *  candidate costs one key generation. (OnlyBoosts found this on 2026-11-28.) */
 async function wrappingKey(create) {
   const s = subtle()
-  if (!s) return null
+  if (!s) throw new Error('WebCrypto unavailable')
   const candidate = create
     ? await s.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
     : null
@@ -161,13 +161,30 @@ async function wrappingKey(create) {
   }
 }
 
+// Bumped by every store and every drop. A store writes only while it is
+// still the latest thing to touch the copy (see storeSecret).
+let generation = 0
+
 /** Keep the secret at rest. Best effort: a browser that refuses either
- *  store leaves no copy, and the session lasts the tab as it used to. */
-export async function storeSecret(hex) {
+ *  store leaves no copy, and the session lasts the tab as it used to.
+ *
+ *  ⚠️ A LATE WRITE MUST NOT OUTLIVE A LOGOUT (the Coordinator's review,
+ *  2026-12-06). The callers do not wait for this, and the wrap takes a few
+ *  turns; a logout in between, in this tab or another, used to be followed
+ *  by the write, leaving the client secret at rest after the member had
+ *  logged out. So the write happens only if no drop and no later store has
+ *  run since this one began, and `stillWanted()` (the caller's own check
+ *  that the saved session is still the one this secret belongs to, read
+ *  from localStorage, which another tab's logout clears) still answers
+ *  true. The check and the write are one synchronous step. */
+export async function storeSecret(hex, stillWanted) {
+  const mine = ++generation
   try {
     const key = await wrappingKey(true)
     if (!key) return false
     const blob = await wrapSecret(hex, key)
+    if (mine !== generation) return false
+    if (typeof stillWanted === 'function' && !stillWanted()) return false
     localStorage.setItem(BLOB_KEY, JSON.stringify(blob))
     return true
   } catch {
@@ -175,17 +192,25 @@ export async function storeSecret(hex) {
   }
 }
 
-/** The secret from its at-rest copy, or null. */
+/** The secret from its at-rest copy; null when there is no copy or it does
+ *  not open (a tampered blob, another profile's, a wrapping key the browser
+ *  has since cleared).
+ *
+ *  ⚠️ IT THROWS WHEN IT COULD NOT LOOK (the Coordinator's review,
+ *  2026-12-06). IndexedDB failing to open or a transaction failing (iOS
+ *  answers "connection lost" now and then), or WebCrypto missing, says
+ *  nothing about the copy; null there made the restore answer `permanent`,
+ *  and the logout that follows deleted a good copy. The caller turns a
+ *  throw into `transient`. */
 export async function readSecret() {
-  try {
-    const raw = localStorage.getItem(BLOB_KEY)
-    if (!raw) return null
-    const key = await wrappingKey(false)
-    if (!key) return null
-    return await unwrapSecret(JSON.parse(raw), key)
-  } catch {
-    return null
-  }
+  let raw = null
+  try { raw = localStorage.getItem(BLOB_KEY) } catch { return null }
+  if (!raw) return null
+  let blob
+  try { blob = JSON.parse(raw) } catch { return null }
+  const key = await wrappingKey(false)
+  if (!key) return null
+  return unwrapSecret(blob, key)
 }
 
 /** Is there an at-rest copy (without trying to open it)? */
@@ -196,5 +221,6 @@ export function hasSecret() {
 /** Forget the at-rest copy. The wrapping key stays; it is useless without
  *  a blob and the next login reuses it. */
 export function dropSecret() {
+  generation++
   try { localStorage.removeItem(BLOB_KEY) } catch {}
 }

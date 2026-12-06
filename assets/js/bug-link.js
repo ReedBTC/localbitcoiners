@@ -95,30 +95,64 @@ export function reportButton(message, where = '') {
  * any run of 64 or more hex digits (a key, a preimage and an id look alike),
  * a word list the length of a recovery phrase, and the value after a
  * `secret`, `clientSecret`, `privateKey`, `preimage`, `seed`, `mnemonic`,
- * `password` or `token` label. The bug watcher redacts nsec again on its way
- * to GitHub; this is the first line, not the only one. A new secret shape
- * the site handles goes here, with a case in scripts/test-bug-report.mjs. */
+ * `password` or `token` label. Then what identifies a person or a machine
+ * rather than unlocking anything: an email address (its name; the domain is
+ * kept, it is often the clue) and an IP address. The bug watcher redacts
+ * nsec again on its way to GitHub; this is the first line, not the only
+ * one. A new secret shape the site handles goes here, with a case in
+ * scripts/test-bug-report.mjs.
+ *
+ * ⚠️ THE TEXT IS PERCENT-DECODED FIRST, TWICE (the Coordinator's review,
+ * 2026-12-06). A signer link inside another URL, or in a `[tag]` log line,
+ * arrives as `bunker%3A%2F%2F…%26secret%3D…`, and the patterns below
+ * matched only its hex: the `secret=` went out whole. Decoding first lets
+ * every pattern see the plain form; twice covers a link encoded into a link.
+ * Each run of `%XX` is decoded on its own, so a malformed one stays as it is
+ * rather than failing the whole text. */
 const SECRETS = [
   // nostr+walletconnect://, nostrwalletconnect://, and the percent-encoded
   // form a connection string takes inside another URL (LB, 2026-12-06).
   [/nostr(?:\+|%2B)?walletconnect(?::|%3A)\S+/gi, '[wallet connection]'],
-  [/(nostrconnect|bunker):\/\/\S+/gi, '[signer link]'],
+  [/(nostrconnect|bunker)(?::|%3A)(?:\/\/|%2F%2F)\S+/gi, '[signer link]'],
   [/\bnsec1[0-9a-z]+/gi, '[private key]'],
   [/\bncryptsec1[0-9a-z]+/gi, '[encrypted key]'],
   [/\bln(bc|tb|bcrt|tbs)[0-9a-z]{20,}/gi, '[invoice]'],
   [/\blnurl1[0-9a-z]{20,}/gi, '[lnurl]'],
   [/\bNostr\s+[A-Za-z0-9+/]{40,}={0,2}/g, 'Nostr [authorization]'],
   [/(?<![0-9a-f])[0-9a-f]{64,}(?![0-9a-f])/gi, '[hex]'],          // after 0x or sk_, and longer runs too
-  /* Spaces, commas, a JSON array, a capital first word. Case-sensitive after
-     the first word on purpose: with the i flag a capitalised word mid-line
-     no longer broke a run and real site lines were eaten (OnlyBoosts'
-     "starter wallet open failed The account changed …"). The one blind spot
-     is a phrase typed all in capitals. */
+  /* A recovery phrase: twelve to twenty-four words of three to eight letters
+     with spaces, commas or quotes between, in each of the three ways one is
+     written: lower case (a capital first word allowed), Title Case, and
+     capitals. Each run must keep ONE case on purpose: with the i flag a
+     capitalised word mid-line no longer broke a run and real site lines
+     were eaten (OnlyBoosts' "starter wallet open failed The account changed
+     …"), while a site line of twelve Title Case or capitalised words does
+     not occur. The blind spot left is a phrase that mixes them word by word. */
   [/\b[A-Za-z][a-z]{2,7}(?:[\s,"']+[a-z]{3,8}){11,23}\b/g, '[word list]'],
-  [/\b(secret|client_?secret|private_?key|privkey|preimage|seed|mnemonic|password|passphrase|token)(\s*["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1$2[redacted]'],
+  [/\b[A-Z][a-z]{2,7}(?:[\s,"']+[A-Z][a-z]{2,7}){11,23}\b/g, '[word list]'],
+  [/\b[A-Z]{3,8}(?:[\s,"']+[A-Z]{3,8}){11,23}\b/g, '[word list]'],
+  [/\b(secret|client_?secret|private_?key|privkey|preimage|seed|mnemonic|password|passphrase|token)(\s*["']?\s*[:=]\s*["']?)[^\s"',}&]+/gi, '$1$2[redacted]'],
+  // An email address: the name goes, the domain stays. A Lightning address
+  // has the same shape and goes the same way; the domain is the useful part.
+  [/(?<![\w.+-])[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b/g, '[address]@$1'],
+  // IPv4, with its port. Not a browser version: "Chrome/120.0.0.0" follows
+  // a letter and a slash, a host follows "//", a space or the start.
+  [/(?<![\w.]|[A-Za-z]\/)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])(?::\d{1,5})?/g, '[ip]'],
+  // IPv6: eight groups, or a run with "::" in it. A clock ("04:17:28") has
+  // neither.
+  [/(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})(?![\w:])/gi, '[ip]'],
 ]
+
+/* `%XX` runs decoded, each on its own, left as they are when they do not
+ * decode (a stray `%` or a broken UTF-8 sequence). */
+function percentDecode(s) {
+  return s.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try { return decodeURIComponent(run) } catch { return run }
+  })
+}
+
 export function scrubForReport(text) {
-  let s = String(text ?? '')
+  let s = percentDecode(percentDecode(String(text ?? '')))
   for (const [re, to] of SECRETS) s = s.replace(re, to)
   return s
 }

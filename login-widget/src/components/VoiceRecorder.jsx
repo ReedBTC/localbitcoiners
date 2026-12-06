@@ -171,7 +171,10 @@ export default function VoiceRecorder({ clip, onChange, filename, disabled = fal
     setError('')
     setElapsed(0)
     setLive([])
-    if (clip) onChange(null)
+    // ⚠️ THE CLIP ALREADY MADE STAYS UNTIL A NEW ONE REPLACES IT (`accept`).
+    // Removing it here lost it to a microphone that then failed to start
+    // (the Coordinator's review, 2026-12-06). Boost is disabled while this
+    // runs, so the old clip cannot leave with a payment meanwhile.
     setPhase('starting')
     startVoiceRecording({
       onProgress: ({ seconds, level }) => {
@@ -216,7 +219,7 @@ export default function VoiceRecorder({ clip, onChange, filename, disabled = fal
     e.target.value = ''
     if (!file || disabled || phase !== 'idle') return
     setError('')
-    if (clip) onChange(null)
+    // As in startRecording: the old clip stays until this one is accepted.
     setPhase('finishing')
     try {
       const res = await encodeVoiceFile(file)

@@ -32,7 +32,7 @@ import { dirname, join } from 'node:path'
 import {
   npubEncode, pubkeyFromNpub, mentionQueryAt, insertMention, mentionLabel, createMentionMap,
   normaliseNpubs, mentionedPubkeys, rankSearchEvents, formatFollowers, matchesSpacedQuery, SEARCH_LIMIT,
-  sliceOutsideMentions,
+  sliceOutsideMentions, sliceKeepingLinks, fitEdit,
 } from '../assets/js/mention-search.js'
 import { nip19 } from '../functions/_shared/nostr-sign.js'
 import {
@@ -323,6 +323,100 @@ ok('the show note’s 1500 never ends inside an npub', () => {
   }
 })
 
+console.log('\nnothing inside a link is a mention (the Coordinator’s review, 2026-12-06):')
+ok('an npub in a link’s query or fragment, or after a URL’s slash, is left as typed', () => {
+  for (const t of [
+    `https://nostr.band/?q=${A_NPUB}`, `https://x.com/#${A_NPUB}`, `see https://x.com/?a=1&p=@${A_NPUB} ok`,
+    `nostr.band/?q=${A_NPUB}`, `primal.net/p/${A_NPUB}`, `reed@${A_NPUB}`,
+  ]) assert.equal(normaliseNpubs(t), t, t)
+  // Still a mention beside the link.
+  assert.equal(normaliseNpubs(`https://x.com/?q=${A_NPUB} and ${A_NPUB}`), `https://x.com/?q=${A_NPUB} and ${URI_A}`)
+  assert.equal(normaliseNpubs(`(${A_NPUB})`), `(${URI_A})`)
+})
+ok('a picked label inside a link is not expanded; beside it, it is', () => {
+  const m = createMentionMap()
+  const label = m.label({ pubkey: A_HEX, name: 'reed' })
+  assert.equal(m.expand(`https://primal.net/@${label} and @${label}`), `https://primal.net/@${label} and ${URI_A}`)
+  assert.equal(m.expand(`me@${label}.com`), `me@${label}.com`)
+})
+ok('a URI inside a link earns no p tag', () => {
+  assert.deepEqual(mentionedPubkeys(`https://njump.me/${URI_A}`), [])
+  assert.deepEqual(mentionedPubkeys(`https://njump.me/${URI_A} and ${URI_A}`), [A_HEX])
+})
+ok('a pick on trial registers nothing; label() commits it', () => {
+  const m = createMentionMap()
+  const t = m.trial({ pubkey: A_HEX, name: 'reed' })
+  assert.equal(t.label, 'reed')
+  assert.equal(t.expand('hi @reed'), `hi ${URI_A}`)
+  assert.equal(m.has('reed'), false)
+  assert.equal(m.expand('hi @reed'), 'hi @reed', 'a declined pick leaves no mention behind')
+  assert.equal(m.label({ pubkey: A_HEX, name: 'reed' }), 'reed')
+  assert.equal(m.expand('hi @reed'), `hi ${URI_A}`)
+  // A second person with the same handle gets the suffixed label on trial too.
+  assert.equal(m.trial({ pubkey: B_HEX, name: 'reed' }).label, `reed_${B_NPUB.slice(5, 9)}`)
+})
+
+console.log('\nno cut splits a character, and the words yield to the links:')
+ok('a cut never leaves half an emoji (a lone surrogate)', () => {
+  const t = `${'x'.repeat(199)}😀`
+  assert.equal(sliceOutsideMentions(t, 200), 'x'.repeat(199))
+  assert.equal(sliceOutsideMentions(t, 201), t)
+  const b = buildBoostagram({ legMsats: 1000, totalMsats: 1000, message: t })
+  assert.equal(b.message, 'x'.repeat(199))
+  assert.doesNotMatch(JSON.stringify(b), /\\ud83d(?!\\ude00)/i)
+})
+ok('the keysend boostagram carries the voice clip whatever the words cost', () => {
+  const words = 'w'.repeat(108)
+  const b = buildBoostagram({ legMsats: 1000, totalMsats: 1000, message: composeVoiceMessage(words, CLIP) })
+  assert.ok(b.message.endsWith(`\n${CLIP}`), b.message)
+  assert.ok(b.message.length <= MAX_MESSAGE_CHARS)
+  assert.equal(b.message, `${'w'.repeat(MAX_MESSAGE_CHARS - CLIP.length - 1)}\n${CLIP}`)
+})
+ok('words, GIF and clip: the clip first, then the GIF if it fits, then the words', () => {
+  const gif = `https://gifs.nostr.build/${'c'.repeat(64)}.gif`   // 93 characters
+  const msg = `hello ${URI_A} there\n${gif}\n${CLIP}`
+  const out = sliceKeepingLinks(msg, 200)
+  // 93 + 1 + 95 leaves 10 for the words: the mention cannot fit and goes whole.
+  assert.equal(out, `hello\n${gif}\n${CLIP}`)
+  assert.ok(out.length <= 200)
+  const longGif = `https://gifs.nostr.build/${'d'.repeat(77)}.gif`  // 106 characters
+  assert.equal(longGif.length, 106)
+  // 106 + 1 + 95 is 202: the clip stays, the GIF goes whole, the words stay.
+  assert.equal(sliceKeepingLinks(`hi\n${longGif}\n${CLIP}`, 200), `hi\n${CLIP}`)
+  // Mentions in the words are still kept whole or dropped.
+  for (let n = CLIP.length + 2; n <= 200; n++) {
+    const cut = sliceKeepingLinks(`${'z'.repeat(20)} ${URI_A} more words here\n${CLIP}`, n)
+    assert.ok(cut.endsWith(CLIP) && cut.length <= n && !hasBrokenMention(cut.slice(0, -CLIP.length)), `n=${n}`)
+  }
+  // No trailing link: the same cut as before; a link longer than the limit goes whole.
+  assert.equal(sliceKeepingLinks('no links here at all', 8), sliceOutsideMentions('no links here at all', 8))
+  assert.equal(sliceKeepingLinks(`words\n${CLIP}`, 50), 'words')
+})
+ok('an LNURL comment keeps the GIF and cuts the words', () => {
+  const gif = `https://gifs.nostr.build/${'c'.repeat(64)}.gif`
+  const c = buildLnurlComment({ descriptorUrl: '', message: `${'q'.repeat(90)}\n${gif}`, commentAllowed: 144 })
+  assert.ok(c.endsWith(gif) && c.length <= 144, c)
+})
+
+console.log('\nan edit is cut to fit, never dropped:')
+ok('a paste past the limit keeps its start, a deletion is always taken, nothing fitting is null', () => {
+  const len = (t) => t.length
+  assert.deepEqual(fitEdit('abc', 'abcdefgh', 5, len), { text: 'abcde', caret: 5, cut: true })
+  assert.deepEqual(fitEdit('ab|cd', 'ab|XYZWcd', 7, len), { text: 'ab|XYcd', caret: 5, cut: true })
+  assert.deepEqual(fitEdit('abcdef', 'abc', 2, len), { text: 'abc', caret: null, cut: false })
+  assert.equal(fitEdit('abcde', 'abcdeX', 5, len), null)
+  assert.deepEqual(fitEdit('', 'xx😀', 3, len), { text: 'xx', caret: 2, cut: true })
+  // Selecting text and pasting over it replaces it.
+  assert.deepEqual(fitEdit('aSELb', 'aPASTEDb', 6, len), { text: 'aPASTb', caret: 5, cut: true })
+})
+ok('measured on the expansion: a label counts as its 69-character URI', () => {
+  const m = createMentionMap()
+  m.label({ pubkey: A_HEX, name: 'reed' })
+  // 69 for the URI, then " he" makes 72.
+  const out = fitEdit('', '@reed hello world', 72, (t) => m.expand(t).length)
+  assert.equal(out.text, '@reed he')
+})
+
 console.log('\nthe show’s boost notes (the show and episode form):')
 ok('the show note the site signs carries the expanded mention and NO `p` tag, and the oracle signs it', () => {
   const m = createMentionMap()
@@ -421,10 +515,16 @@ ok('the limit is measured on the expansion, and a pick that would not fit is dec
   assert.ok(form.includes('const messageLimit = allowVoice && voiceClip ? VOICE_TEXT_MAX : MESSAGE_MAX_CHARS'))
   // Measured with the picked GIF's line included (withGif), as everything
   // sent carries it.
-  assert.ok(form.includes('withGif(mentionMapRef.current.expand(next), gif?.url).length <= messageLimit'))
-  assert.ok(form.includes('if (withGif(map.expand(text), gif?.url).length > messageLimit) {'))
-  assert.ok(ext.includes('withGif(mentionMapRef.current.expand(next), gif?.url).length <= MAX_MESSAGE_CHARS'))
-  assert.ok(ext.includes('if (withGif(map.expand(text), gif?.url).length > MAX_MESSAGE_CHARS) {'))
+  assert.ok(form.includes('fitEdit(message, ta.value, messageLimit, (t) => withGif(mentionMapRef.current.expand(t), gif?.url).length)'))
+  assert.ok(form.includes('if (withGif(expand(text), gif?.url).length > messageLimit) {'))
+  assert.ok(ext.includes('fitEdit(message, ta.value, MAX_MESSAGE_CHARS, (t) => withGif(mentionMapRef.current.expand(t), gif?.url).length)'))
+  assert.ok(ext.includes('if (withGif(expand(text), gif?.url).length > MAX_MESSAGE_CHARS) {'))
+  // A pick is on trial until it fits, and only a kept one is registered.
+  for (const [name, src] of [['show form', form], ['Podcast Boosts form', ext]]) {
+    const pick = src.slice(src.indexOf('const onMentionPick = useCallback('), src.indexOf('function closeGifPicker()'))
+    const trial = pick.indexOf('map.trial(profile)'), decline = pick.indexOf('No room for @'), commit = pick.indexOf('map.label(profile)')
+    assert.ok(trial > 0 && decline > trial && commit > decline, name)
+  }
   assert.ok(ext.includes('{expandedMessage.length}/{MAX_MESSAGE_CHARS}'), 'the counter is the wire length')
   // `maxLength` may stay as an outer bound, and only because the expansion is
   // never shorter than the field (held under "the map" above); the cap that
@@ -441,11 +541,19 @@ ok('only the booster’s own note gets the mention `p` tags; the show note gets 
   assert.equal(/\['p'/.test(fn), false)
 })
 ok('the Podcast Boosts form reads the expansion everywhere and tags on the donor route only', () => {
-  assert.equal((ext.match(/message: expandedMessage\.trim\(\)/g) || []).length, 4, 'the note, the presign, the payment and the repay')
+  // The message is fixed at the press (sentRef) from the expansion, and the
+  // note, the presign, the payment and the repay all read that.
+  assert.ok(ext.includes('sentRef.current = { message: expandedMessage.trim(), mentionPubkeys }'))
+  assert.ok(ext.includes('const sentMessage = () => sentRef.current?.message ?? expandedMessage.trim()'))
+  assert.equal((ext.match(/message: sentMessage\(\)/g) || []).length, 4, 'the note, the presign, the payment and the repay')
+  assert.equal((ext.match(/message: expandedMessage\.trim\(\)/g) || []).length, 1, 'only the line that fixes it')
   assert.equal(/\bmessage\.trim\(\)/.test(ext), false)
-  assert.ok(ext.includes("mentionPubkeys: noteRoute === 'donor' ? mentionPubkeys : []"))
+  assert.ok(ext.includes("mentionPubkeys: noteRoute === 'donor' ? sentMentions() : []"))
   const presign = ext.slice(ext.indexOf('async function presignNote'), ext.indexOf('async function startPay'))
-  assert.ok(presign.includes("if (noteRoute !== 'donor') return") && presign.includes('mentionPubkeys,'))
+  assert.ok(presign.includes("if (noteRoute !== 'donor') return") && presign.includes('mentionPubkeys: sentMentions(),'))
+  // And locked while the press runs: the field, the GIF button, its removal.
+  assert.ok(ext.includes('onChange={onMessageChange} readOnly={paying}'))
+  assert.equal((ext.match(/disabled=\{paying\}/g) || []).length, 2)
 })
 ok('the oracle’s allowlists still refuse `p` on every family', () => {
   const oracle = read('functions/api/sign-boost.js')
@@ -471,7 +579,7 @@ ok('a spaced query goes to Primal spaceless and wider, and is narrowed here', ()
 ok('the shared module is imported from the one file and imports nothing', () => {
   for (const src of [component, form, ext]) assert.ok(src.includes("from '../../../assets/js/mention-search.js'"))
   for (const f of ['boostagram.js', 'externalBoostagram.js', 'voiceMessage.js']) {
-    assert.ok(read(`login-widget/src/lib/${f}`).includes("import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'"), f)
+    assert.match(read(`login-widget/src/lib/${f}`), /import \{ sliceOutsideMentions(, sliceKeepingLinks)? \} from '\.\.\/\.\.\/\.\.\/assets\/js\/mention-search\.js'/, f)
   }
   assert.equal(/^\s*import\s/m.test(shared), false, 'mention-search.js imports nothing')
   assert.equal(shared.includes('emoticonAt'), false, 'the smiley swap was not asked for here')

@@ -11,7 +11,7 @@
  * the podcasters' tooling (Helipad, etc.) parses our boosts like any other.
  */
 
-import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'
+import { sliceOutsideMentions, sliceKeepingLinks } from '../../../assets/js/mention-search.js'
 import { splitGif } from './gif.js'
 
 const TLV_BOOSTAGRAM = 7629169  // Podcasting 2.0 TLV record for the boostagram JSON
@@ -86,13 +86,15 @@ export const DONATION_URL = 'https://localbitcoiners.com/'
  */
 export const MAX_SENDER_NAME_CHARS = 40
 export function sanitizeSenderName(value) {
-  return String(value || '')
+  const s = String(value || '')
     .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')
     .replace(/\u{1F4F1}/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, MAX_SENDER_NAME_CHARS)
-    .trim()
+  // Never half an emoji: a lone surrogate in the TLV's JSON makes Helipad
+  // refuse the whole boostagram (see sliceOutsideMentions).
+  const n = /[\ud800-\udbff]/.test(s.charAt(MAX_SENDER_NAME_CHARS - 1)) ? MAX_SENDER_NAME_CHARS - 1 : MAX_SENDER_NAME_CHARS
+  return s.slice(0, n).trim()
 }
 
 // Hex-encode a UTF-8 string (browser — no Buffer).
@@ -135,7 +137,9 @@ export function buildBoostagram({
     ts: 0,
   }
   const msg = (message || '').trim()
-  if (msg) b.message = sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)
+  // ⚠️ The words yield to the trailing links (a GIF, the show form's voice
+  // clip): a guest's Helipad gets the clip whatever the words cost.
+  if (msg) b.message = sliceKeepingLinks(msg, MAX_MESSAGE_CHARS)
   if (senderName) b.sender_name = senderName
   if (senderPubkey) b.sender_id = senderPubkey
   if (showTitle) b.podcast = showTitle
@@ -371,11 +375,13 @@ export function donationHeadline(sats) {
  * the full allowance. If it fits, the message takes whatever is left.
  *
  * ⚠️ A LINK IN THE MESSAGE IS HELD TO THE SAME RULE (2026-12-06, when the GIF
- * picker made a link the message's last line): `sliceOutsideMentions` drops a
- * link the cut would land in rather than shortening it, as it drops a
- * mention. The words before it stay. `commentAllowed` is the recipient's own
- * figure (Alby 255, Primal and Strike 200, Minibits 100), so a GIF can be
- * left out here while the keysend legs of the same boost carry it.
+ * picker made a link the message's last line): `sliceKeepingLinks` keeps the
+ * trailing link whole and cuts the WORDS before it (the Coordinator's review,
+ * 2026-12-06; it used to drop the link and keep the words), and a link the
+ * cut would land in anywhere else is dropped whole, never shortened, as a
+ * mention is. `commentAllowed` is the recipient's own figure (Alby 255,
+ * Primal and Strike 200, Minibits 100); only a limit shorter than the link
+ * itself leaves the GIF out here while the keysend legs carry it.
  *
  * ⚠️ AND A MISSING DESCRIPTOR IS NEVER FATAL. `/api/boostbox` fails closed on an
  * unconfigured key, a timeout or an upstream refusal, and every one of those
@@ -389,19 +395,19 @@ export function buildLnurlComment({ descriptorUrl, message, commentAllowed }) {
   // Every cut of the message keeps a mention or a link whole or drops it
   // (`sliceOutsideMentions`): half an npub names nobody, and half a GIF's
   // address is a dead link.
-  const msg = sliceOutsideMentions((message || '').trim(), MAX_MESSAGE_CHARS)
+  const msg = sliceKeepingLinks((message || '').trim(), MAX_MESSAGE_CHARS)
   const url = (descriptorUrl || '').trim()
-  if (!url) return sliceOutsideMentions(msg, allowed)
+  if (!url) return sliceKeepingLinks(msg, allowed)
 
   const descriptor = `rss::payment::boost ${url}`
   // Not merely "too long to be useful": a partial URL is an active harm,
   // because the recipient's tooling will try to fetch it.
-  if (descriptor.length > allowed) return sliceOutsideMentions(msg, allowed)
+  if (descriptor.length > allowed) return sliceKeepingLinks(msg, allowed)
   if (!msg) return descriptor
 
   // One space between them, so the remaining budget is what is left after it.
   const remaining = allowed - descriptor.length - 1
   if (remaining <= 0) return descriptor
-  const rest = sliceOutsideMentions(msg, remaining)
+  const rest = sliceKeepingLinks(msg, remaining)
   return rest ? `${descriptor} ${rest}` : descriptor
 }

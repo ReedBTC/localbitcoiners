@@ -300,7 +300,11 @@
 // lb-v112 (2026-12-06): voice boosts (the lb-v107 entry above) reach main
 // after lb-v110 and lb-v111, so they ship under this number. Never reuse
 // lb-v109: it was this branch's number before the boost wall merged.
-const VERSION = 'lb-v112';
+// lb-v113 (2026-12-06): the Coordinator's review of voice-boosts: the bug
+// report scrubber, links and mentions, the keysend cut keeping the clip, the
+// at-rest login secret. A preview push gets a new number so a phone sees it;
+// lb-v112 was served by preview.localbitcoiners.com and is not reused.
+const VERSION = 'lb-v113';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

@@ -23,7 +23,7 @@ import path from 'node:path'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => readFileSync(path.join(root, p), 'utf8')
-const { wrapSecret, unwrapSecret } = await import(path.join(root, 'login-widget/src/lib/secretAtRest.js'))
+const { wrapSecret, unwrapSecret, readSecret } = await import(path.join(root, 'login-widget/src/lib/secretAtRest.js'))
 
 let n = 0
 function test(name, fn) { return Promise.resolve().then(fn).then(() => { n++; console.log('ok', name) }) }
@@ -105,14 +105,15 @@ await test('the session wiring: save stores the copy, clear drops it, restore fa
   const src = read('login-widget/src/lib/sessionPersistence.js')
   assert.match(src, /import \{ storeSecret, readSecret, dropSecret, hasSecret \} from '\.\/secretAtRest\.js'/)
   const save = src.slice(src.indexOf('export function saveSession'), src.indexOf('export function loadSession'))
-  assert.match(save, /storeSecret\(clientSecret\)/)
+  assert.match(save, /storeSecret\(clientSecret, \(\) => isSavedNip46\(stripped\)\)/)
   const clear = src.slice(src.indexOf('export function clearSession'), src.indexOf('export function saveProfile'))
   assert.match(clear, /dropSecret\(\)/)
   const nip46 = src.slice(src.indexOf("if (record.method === 'nip46') {"), src.indexOf("return { kind: 'permanent' }\n}"))
   assert.match(nip46, /clientSecret = await readSecret\(\)/)
   // The fallback runs only when the tab's copy is missing, and a missing
   // at-rest copy is still 'permanent'.
-  assert.match(nip46, /if \(!isHex64\(clientSecret\)\) \{\s*\n[^]*?clientSecret = await readSecret\(\)\s*\n\s*if \(!isHex64\(clientSecret\)\) return \{ kind: 'permanent' \}/)
+  // A read that could not look is 'transient', so the copy survives it.
+  assert.match(nip46, /if \(!isHex64\(clientSecret\)\) \{\s*\n[^]*?try \{ clientSecret = await readSecret\(\) \} catch \{ return \{ kind: 'transient' \} \}\s*\n\s*if \(!isHex64\(clientSecret\)\) return \{ kind: 'permanent' \}/)
   // sessionStorage is re-seeded from it.
   assert.match(nip46, /sessionStorage\.setItem\(NIP46_SECRET_KEY, clientSecret\)/)
 })
@@ -120,13 +121,49 @@ await test('the session wiring: save stores the copy, clear drops it, restore fa
 await test('a session saved before the at-rest copy existed is wrapped on restore, after its record checks', () => {
   const src = read('login-widget/src/lib/sessionPersistence.js')
   const nip46 = src.slice(src.indexOf("if (record.method === 'nip46') {"), src.indexOf("return { kind: 'permanent' }\n}"))
-  const backfill = nip46.indexOf('if (!hasSecret()) storeSecret(clientSecret)')
+  const backfill = nip46.indexOf('if (!hasSecret()) storeSecret(clientSecret, () => isSavedNip46(record))')
   assert.ok(backfill > 0, 'the backfill is there')
   // After every check that can answer 'permanent', so a record about to be
   // cleared is not re-armed with a fresh at-rest copy.
   const lastPermanent = nip46.lastIndexOf("return { kind: 'permanent' }")
   assert.ok(backfill > lastPermanent, 'the backfill follows the last permanent check')
   assert.ok(backfill < nip46.indexOf('restoreFromSession('), 'and precedes the signer')
+})
+
+await test('a read that could not look throws; no copy, or one that does not parse, is null', async () => {
+  const store = new Map()
+  const saved = { ls: globalThis.localStorage, idb: globalThis.indexedDB }
+  globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }
+  try {
+    delete globalThis.indexedDB
+    assert.equal(await readSecret(), null, 'no copy')
+    store.set('lb_nostr_nip46_secret_v1', 'not json')
+    assert.equal(await readSecret(), null, 'a copy that does not parse')
+    store.set('lb_nostr_nip46_secret_v1', JSON.stringify({ v: 1, iv: 'AAAA', ct: 'AAAA' }))
+    await assert.rejects(readSecret(), /IndexedDB unavailable/, 'IndexedDB failing is not "no copy"')
+  } finally {
+    if (saved.ls === undefined) delete globalThis.localStorage; else globalThis.localStorage = saved.ls
+    if (saved.idb !== undefined) globalThis.indexedDB = saved.idb
+  }
+})
+
+await test('a late wrap never outlives a logout or a newer login', () => {
+  const src = read('login-widget/src/lib/secretAtRest.js')
+  const store = src.slice(src.indexOf('export async function storeSecret'), src.indexOf('export async function readSecret'))
+  assert.match(store, /const mine = \+\+generation/)
+  const write = store.indexOf('localStorage.setItem(BLOB_KEY')
+  assert.ok(store.indexOf('if (mine !== generation) return false') < write, 'the generation is checked before the write')
+  assert.ok(store.indexOf("if (typeof stillWanted === 'function' && !stillWanted()) return false") < write, 'and the caller\'s own check')
+  // Nothing awaited between the checks and the write: one synchronous step.
+  assert.ok(!/await/.test(store.slice(store.indexOf('if (mine !== generation)'), write)))
+  const drop = src.slice(src.indexOf('export function dropSecret'))
+  assert.match(drop, /generation\+\+/)
+  const read_ = src.slice(src.indexOf('export async function readSecret'), src.indexOf('export function hasSecret'))
+  assert.ok(!/try \{\s*const key = await wrappingKey/.test(read_), 'wrappingKey is not swallowed')
+  const sp = read('login-widget/src/lib/sessionPersistence.js')
+  const check = sp.slice(sp.indexOf('function isSavedNip46('), sp.indexOf('export function loadSession'))
+  assert.match(check, /localStorage\.getItem\(SESSION_KEY\)/)
+  assert.match(check, /cur\.userPubkey === record\?\.userPubkey/)
 })
 
 await test('the boot path logs out quietly; the modal opens behind a tap only', () => {

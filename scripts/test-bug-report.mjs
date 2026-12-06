@@ -122,9 +122,36 @@ check('the Coordinator\'s gaps (OnlyBoosts, 2026-11-29): hex after 0x or sk_ or 
   for (const t of [words.join(', '), JSON.stringify(words), 'Abandon ' + words.slice(1).join(' '), words.join('\n')])
     assert.ok(!/abandon|ability|accident/i.test(bl.scrubForReport(t)), t)
 })
+check('the Coordinator\'s battery (LB, 2026-12-06): encoded signer links, addresses, IPs, a phrase in any one case', () => {
+  const hex = 'ab'.repeat(32)
+  for (const t of [
+    `https://x.app/?u=bunker%3A%2F%2F${hex}%3Frelay%3Dwss%3A%2F%2Fr.example%26secret%3Dshortsecret99`,
+    `[lb-login] nostrconnect%3A%2F%2F${hex}%3Frelay%3Dwss%253A%252F%252Fr.example%26secret%3Dshortsecret99`,
+    `twice: bunker%253A%252F%252F${hex}%253Fsecret%253Dshortsecret99`,
+  ]) {
+    const out = bl.scrubForReport(t)
+    assert.ok(!out.includes('shortsecret99') && out.includes('[signer link]'), out)
+  }
+  const mail = bl.scrubForReport('contact reed@example.com about it')
+  assert.ok(!mail.includes('reed@') && mail.includes('[address]@example.com'), mail)
+  const ip = bl.scrubForReport('fetch http://192.168.1.2:4848/api failed; also 10.0.0.7 and [fe80::1]:80 and 2001:db8:85a3:0:0:8a2e:370:7334')
+  assert.ok(!/192\.168|10\.0\.0\.7|fe80|2001:db8/.test(ip), ip)
+  for (const phrase of [
+    'Abandon Ability Able About Above Absent Absorb Abstract Absurd Abuse Access Accident',
+    'ABANDON ABILITY ABLE ABOUT ABOVE ABSENT ABSORB ABSTRACT ABSURD ABUSE ACCESS ACCIDENT',
+  ]) assert.ok(!bl.scrubForReport(phrase).includes('Abandon') && !bl.scrubForReport(phrase).includes('ABANDON'), phrase)
+  // A stray or broken escape is left as it is, not a failure.
+  assert.equal(bl.scrubForReport('50% done, %ZZ and %E2%82'), '50% done, %ZZ and %E2%82')
+})
+
 check('ordinary text is left alone', () => {
+  // A Lightning address loses its name and keeps its provider (an address
+  // and an email look alike); the rest of the line stands.
   const t = '[lb-boost] leg 2/4 rev@getalby.com → failed (Their Lightning provider said: route not found) npub1abc'
-  assert.equal(bl.scrubForReport(t), t)
+  assert.equal(bl.scrubForReport(t), t.replace('rev@getalby.com', '[address]@getalby.com'))
+  for (const ok of ['Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36', 'at 04:17:28 the leg settled', 'std::string, ::before']) {
+    assert.equal(bl.scrubForReport(ok), ok, 'a browser version, a clock and C++/CSS are not addresses')
+  }
   const line = '12:01:02 warn [lb] boost presign threw unexpectedly The account changed while the wallet was opening.'
   assert.equal(bl.scrubForReport(line), line, 'a capitalised word mid-line breaks a run (the Coordinator\'s re-check)')
   const copy = 'Your voice message couldn’t be uploaded (Blossom upload failed (500)). Nothing was paid. Press Boost to try again, or remove the clip to boost without it.'
@@ -224,6 +251,8 @@ check('the form: the error leads, the log and version ride along, an error repor
   assert.ok(m.includes('window.__lbLog') && m.includes('const s = scrubForReport(l)'), 'the log is scrubbed again in the form')
   assert.ok(m.includes('Page: ${scrubForReport(window.location.href)}'), 'the page URL is scrubbed too')
   assert.ok(m.includes('const anonymous = !!context && isLoggedIn') && m.includes('Logged in as (not signed): ${user.npub}') && m.includes('publishBugReport(finalContent, { anonymous })'))
+  // Its screenshot too: a single-use key, never the member's signer.
+  assert.ok(m.includes('uploadToBlossom(file, { throwaway: !!context || !isLoggedIn })'))
   assert.ok(read('login-widget/src/lib/bugReport.js').includes('if (ndk?.signer && !anonymous) {'))
   const i = read('login-widget/src/index.jsx')
   assert.ok(i.includes("window.addEventListener('lb:bug-report'") && i.includes('context={state.message ? state : null}'))

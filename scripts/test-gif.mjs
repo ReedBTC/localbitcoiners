@@ -186,21 +186,24 @@ ok('the keysend boostagram’s 200 carries the GIF whole or not at all', () => {
   assert.equal(fits.length, MAX_MESSAGE_CHARS)
   assert.equal(buildBoostagram({ legMsats: 1, totalMsats: 1, message: fits }).message, fits)
 })
-ok('the Lightning comment carries the GIF whole or not at all', () => {
+ok('the Lightning comment carries the GIF whole or not at all, and the words yield to it', () => {
   const msg = withGif('great episode', GIF.url)
   assert.equal(buildLnurlComment({ descriptorUrl: '', message: msg, commentAllowed: 255 }), msg)
-  // 13 characters of words, a line break, 93 of link: 107. One short drops the link.
+  // 13 characters of words, a line break, 93 of link: 107. Short of that,
+  // the WORDS are cut and the link kept (the Coordinator's review,
+  // 2026-12-06); only a limit shorter than the link itself drops it.
   assert.equal(msg.length, 107)
   assert.equal(buildLnurlComment({ descriptorUrl: '', message: msg, commentAllowed: 107 }), msg)
-  assert.equal(buildLnurlComment({ descriptorUrl: '', message: msg, commentAllowed: 106 }), 'great episode')
+  assert.equal(buildLnurlComment({ descriptorUrl: '', message: msg, commentAllowed: 106 }), `great episod\n${GIF.url}`)
+  assert.equal(buildLnurlComment({ descriptorUrl: '', message: msg, commentAllowed: 94 }), GIF.url)
   assert.equal(buildLnurlComment({ descriptorUrl: '', message: msg, commentAllowed: 20 }), 'great episode')
   assert.equal(buildLnurlComment({ descriptorUrl: '', message: GIF.url, commentAllowed: 50 }), '')
-  // Beside the receipt link: the receipt first, then as much as fits whole.
+  // Beside the receipt link: the receipt first, then the GIF, then the words.
   const box = 'https://boostbox.example/b/1'
   const full = buildLnurlComment({ descriptorUrl: box, message: msg, commentAllowed: 255 })
   assert.ok(full.endsWith(` ${msg}`))
   const tight = buildLnurlComment({ descriptorUrl: box, message: msg, commentAllowed: full.length - 1 })
-  assert.equal(tight, full.slice(0, full.length - GIF.url.length - 1))
+  assert.equal(tight, full.replace(`great episode\n`, `great episod\n`))
   const none = buildLnurlComment({ descriptorUrl: box, message: GIF.url, commentAllowed: 60 })
   assert.equal(none.includes('gifs.nostr.build'), false)
   assert.equal(none.endsWith(' '), false)

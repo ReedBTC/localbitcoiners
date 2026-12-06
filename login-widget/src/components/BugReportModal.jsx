@@ -146,7 +146,12 @@ export default function BugReportModal({ user, context = null, onClose }) {
     setUploading(true)
     setError('')
     try {
-      const url = await uploadToBlossom(file)
+      // ⚠️ A report from an error is signed by a single-use key (see submit),
+      // so its screenshot is too: the member's own key here would tie their
+      // npub to the report after all, and prompt a signer that may be what
+      // broke (the Coordinator's review, 2026-12-06). Logged out, there is no
+      // key but a single-use one.
+      const url = await uploadToBlossom(file, { throwaway: !!context || !isLoggedIn })
       const ta = taRef.current
       const insert = `\n[image: ${url}]\n`
       if (ta) {

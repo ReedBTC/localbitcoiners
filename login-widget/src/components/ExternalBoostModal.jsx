@@ -55,7 +55,7 @@ import LoginButton from './LoginButton.jsx'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
 import GifPicker from './GifPicker.jsx'
 import { withGif } from '../lib/gif.js'
-import { createMentionMap, insertMention, mentionedPubkeys } from '../../../assets/js/mention-search.js'
+import { createMentionMap, insertMention, mentionedPubkeys, fitEdit } from '../../../assets/js/mention-search.js'
 import ReportLink from './ReportLink.jsx'
 
 // ⚠️ WHAT A BOOST IS "FROM" WHEN NOBODY TYPED ANYTHING. It fills the
@@ -348,24 +348,53 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   // break when there are words above it.
   const gifChars = gif ? expandedMessage.length - withGif(mentionMapRef.current.expand(message), '').length : 0
   const mentionPubkeys = useMemo(() => mentionedPubkeys(expandedMessage), [expandedMessage])
+  // Set at the press (startPay); declared here, before the handlers below
+  // read it.
+  const payStartedRef = useRef(false)
+  /**
+   * ⚠️ THE MESSAGE IS FIXED AT THE PRESS (the Coordinator's review,
+   * 2026-12-06). The form stays on screen through the pre-sign prompt, and a
+   * GIF picked or a word typed there used to reach the note a later press
+   * publishes (and a re-pay) while the payment had carried the message
+   * without it. `sentRef` is the message and its mentions as the payment
+   * sent them, and every read after the press takes it; `paying` locks the
+   * field, the GIF button and the GIF's removal until the press ends.
+   */
+  const [paying, setPaying] = useState(false)
+  const sentRef = useRef(null)
+  const sentMessage = () => sentRef.current?.message ?? expandedMessage.trim()
+  const sentMentions = () => sentRef.current?.mentionPubkeys ?? mentionPubkeys
+  // A deletion is always taken; an insertion that does not fit is cut to fit,
+  // with a line saying so (`fitEdit`).
   function onMessageChange(e) {
-    const next = e.target.value
-    setCaret(e.target.selectionStart)
-    if (next.length < message.length || withGif(mentionMapRef.current.expand(next), gif?.url).length <= MAX_MESSAGE_CHARS) {
-      setMessage(next)
-      setMentionNotice('')
+    const ta = e.target
+    setCaret(ta.selectionStart)
+    const fit = fitEdit(message, ta.value, MAX_MESSAGE_CHARS, (t) => withGif(mentionMapRef.current.expand(t), gif?.url).length)
+    if (!fit) {
+      setMentionNotice(`The message is at its ${MAX_MESSAGE_CHARS}-character limit.`)
+      return
+    }
+    setMessage(fit.text)
+    setMentionNotice(fit.cut ? `Cut to fit: the message takes up to ${MAX_MESSAGE_CHARS} characters.` : '')
+    if (fit.caret != null) {
+      requestAnimationFrame(() => messageRef.current?.setSelectionRange(fit.caret, fit.caret))
+      setCaret(fit.caret)
     }
   }
   const isMentionPicked = useCallback((label) => mentionMapRef.current.has(label), [])
   const onMentionPick = useCallback((profile, range) => {
+    if (payStartedRef.current) return
     const map = mentionMapRef.current
-    const label = map.label(profile)
+    // On trial until it fits: a declined pick must leave no label in the map
+    // (createMentionMap), or a later `@name` typed by hand becomes a mention.
+    const { label, expand } = map.trial(profile)
     const { text, caret: nextCaret } = insertMention(message, range, label)
-    if (withGif(map.expand(text), gif?.url).length > MAX_MESSAGE_CHARS) {
+    if (withGif(expand(text), gif?.url).length > MAX_MESSAGE_CHARS) {
       // `nostr:` + a 63-character npub, which is what the wire carries.
       setMentionNotice(`No room for @${label}: a mention takes 69 of the ${MAX_MESSAGE_CHARS} characters.`)
       return
     }
+    map.label(profile)
     setMessage(text)
     setCaret(nextCaret)
     setMentionNotice('')
@@ -381,6 +410,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
     requestAnimationFrame(() => gifButtonRef.current?.focus())
   }
   function onGifPick(picked) {
+    if (payStartedRef.current) { closeGifPicker(); return }
     const words = mentionMapRef.current.expand(message)
     const whole = withGif(words, picked.url).length
     if (whole > MAX_MESSAGE_CHARS) {
@@ -721,10 +751,10 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         paidSats,
         legsPaid: paidCount,
         legsTotal: activeCount,
-        message: expandedMessage.trim(),
+        message: sentMessage(),
         // ⚠️ DONOR ROUTE ONLY. The oracle refuses `p` (see mentionTags in
         // externalBoostagram.js); on the bot route the mention is text alone.
-        mentionPubkeys: noteRoute === 'donor' ? mentionPubkeys : [],
+        mentionPubkeys: noteRoute === 'donor' ? sentMentions() : [],
         // ⚠️ BOT ROUTE ONLY, and it is a line of prose rather than any kind of
         // claim (D15). A donor-signed note is already from the donor, so a
         // "From" line on it would be the author naming themselves in the third
@@ -860,7 +890,6 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
    * second modal over the first. What resumes the boost is this component's
    * own `wallet.onChange` subscription seeing a wallet arrive.
    */
-  const payStartedRef = useRef(false)
   const [awaitingWallet, setAwaitingWallet] = useState(false)
 
   async function handleBoost() {
@@ -919,8 +948,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         // nothing fell short, so it must carry no shortfall line.
         legsPaid: projected,
         legsTotal: projected,
-        message: expandedMessage.trim(),
-        mentionPubkeys,   // presignNote runs on the donor route alone
+        message: sentMessage(),
+        mentionPubkeys: sentMentions(),   // presignNote runs on the donor route alone
         senderName: '',
         showTitle: episode?.showTitle,
         episodeTitle: episode?.episodeTitle,
@@ -940,6 +969,9 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
     if (payStartedRef.current) return
     payStartedRef.current = true
     setAwaitingWallet(false)
+    sentRef.current = { message: expandedMessage.trim(), mentionPubkeys }
+    setPaying(true)
+    setGifOpen(false)
 
     // ⚠️ BEFORE THE PAYMENT, AND AWAITED. Two prompts back to back is the
     // checkout shape a donor expects; a signer prompt arriving after the sats
@@ -957,7 +989,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         recipients,
         totalWeight,
         totalSats: sats,
-        message: expandedMessage.trim(),
+        message: sentMessage(),
         senderName: wireSenderName,
         senderPubkey: wireSenderPubkey,
         meta: {
@@ -980,6 +1012,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
       setError(e?.message || 'Boost failed to start')
       setPhase('form')
       payStartedRef.current = false
+      sentRef.current = null
+      setPaying(false)
       return
     }
     if (cancelledRef.current) return
@@ -989,14 +1023,19 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   // The resume. Keyed on the wallet actually being connected rather than on
   // whatever `onRequestWallet` reported, so a connection made in the modal, an
   // at-rest unlock and a wallet connected in another tab all land the same way.
+  //
+  // ⚠️ THE GIF PICKER CALLS IT OFF, as on the show form: the press that asked
+  // for the wallet was for the message before the person changed it.
   useEffect(() => {
-    if (!awaitingWallet || !walletStatus.connected) return
+    if (!awaitingWallet) return
+    if (gifOpen) { setAwaitingWallet(false); return }
+    if (!walletStatus.connected) return
     if (phase !== 'form' || payStartedRef.current) return
     const sats = parseInt(amount, 10)
     if (!Number.isFinite(sats) || sats < MIN_SATS || sats > MAX_SATS) { setAwaitingWallet(false); return }
     startPay(sats)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [awaitingWallet, walletStatus.connected, phase])
+  }, [awaitingWallet, walletStatus.connected, phase, gifOpen])
 
   /**
    * Re-pay a leg. ⚠️ FAILED ONLY — see canRepayLeg. There is deliberately no
@@ -1018,7 +1057,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         recipients: [recipient],
         totalWeight: recipient.splitWeight || 1,
         totalSats: leg.sats || 0,
-        message: expandedMessage.trim(),
+        message: sentMessage(),
         senderName: wireSenderName,
         senderPubkey: wireSenderPubkey,
         meta: {
@@ -1267,7 +1306,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                       EXPANDED length: it is the boostagram's own figure, and
                       `@name` in the field is a 69-character URI on the wire. */}
                   <div className="relative">
-                    <textarea ref={messageRef} value={message} onChange={onMessageChange}
+                    <textarea ref={messageRef} value={message} onChange={onMessageChange} readOnly={paying}
                       onClick={(e) => setCaret(e.target.selectionStart)}
                       onKeyUp={(e) => { if (/^Arrow|^Home$|^End$/.test(e.key)) setCaret(e.target.selectionStart) }}
                       rows={3} maxLength={MAX_MESSAGE_CHARS}
@@ -1277,8 +1316,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                   </div>
                   <div className="mt-1 flex items-baseline justify-between gap-3">
                     <div className="min-w-0 flex items-baseline gap-2">
-                      <button ref={gifButtonRef} type="button" onClick={() => setGifOpen(true)} aria-label={gif ? 'Change the GIF' : 'Add a GIF'}
-                        className="shrink-0 px-2 py-0.5 rounded-md border border-[var(--modal-line,#d4c4a0)] text-[11px] font-semibold tracking-wide text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)] transition-colors">GIF</button>
+                      <button ref={gifButtonRef} type="button" onClick={() => setGifOpen(true)} disabled={paying} aria-label={gif ? 'Change the GIF' : 'Add a GIF'}
+                        className="disabled:opacity-40 disabled:cursor-not-allowed shrink-0 px-2 py-0.5 rounded-md border border-[var(--modal-line,#d4c4a0)] text-[11px] font-semibold tracking-wide text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)] transition-colors">GIF</button>
                       <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice}</p>
                     </div>
                     <p className="text-[10px] text-[var(--muted,#6b5a3e)] text-right shrink-0">{expandedMessage.length}/{MAX_MESSAGE_CHARS}</p>
@@ -1292,8 +1331,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                         className="h-20 w-auto max-w-[9rem] rounded-lg object-cover bg-[var(--modal-inset,#f1e8d2)]" />
                       <div className="min-w-0 text-[11px] text-[var(--muted,#6b5a3e)] leading-snug">
                         <p>The GIF is sent as a link at the end of your message and takes {gifChars} of the {MAX_MESSAGE_CHARS} characters.</p>
-                        <button type="button" onClick={() => { setGif(null); setMentionNotice('') }}
-                          className="mt-1 underline text-[var(--brand-d,#d97b0e)] hover:text-[var(--ink,#2d2010)]">Remove the GIF</button>
+                        <button type="button" onClick={() => { setGif(null); setMentionNotice('') }} disabled={paying}
+                          className="disabled:opacity-40 mt-1 underline text-[var(--brand-d,#d97b0e)] hover:text-[var(--ink,#2d2010)]">Remove the GIF</button>
                       </div>
                     </div>
                   )}

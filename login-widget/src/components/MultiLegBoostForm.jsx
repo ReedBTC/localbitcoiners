@@ -49,7 +49,7 @@ import VoiceRecorder from './VoiceRecorder.jsx'
 import { uploadBlob } from '../lib/blossom.js'
 import { composeVoiceMessage, voiceClipHash, voiceFilename, VOICE_TEXT_MAX } from '../lib/voiceMessage.js'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
-import { createMentionMap, insertMention, mentionedPubkeys } from '../../../assets/js/mention-search.js'
+import { createMentionMap, insertMention, mentionedPubkeys, fitEdit } from '../../../assets/js/mention-search.js'
 import ReportLink from './ReportLink.jsx'
 import GifPicker from './GifPicker.jsx'
 import { withGif } from '../lib/gif.js'
@@ -218,28 +218,43 @@ export default function MultiLegBoostForm({
   // What the link costs out of the limit: its own characters, and the line
   // break when there are words above it.
   const gifChars = gif ? expandedMessage.length - withGif(mentionMapRef.current.expand(message), '').length : 0
+  // A deletion is always taken, so a text already over the limit (a clip
+  // attached after it was written) can still be shortened; an insertion that
+  // does not fit is cut to fit, with a line saying so (`fitEdit`).
   function onMessageChange(e) {
-    const next = e.target.value
-    setCaret(e.target.selectionStart)
-    // A deletion is always accepted, so a text already over the limit (a clip
-    // attached after it was written) can still be shortened.
-    if (next.length < message.length || withGif(mentionMapRef.current.expand(next), gif?.url).length <= messageLimit) {
-      setMessage(next)
-      setMentionNotice('')
-      fitMessageHeight(e.target)
+    const ta = e.target
+    setCaret(ta.selectionStart)
+    const limit = messageLimit.toLocaleString('en-US')
+    const fit = fitEdit(message, ta.value, messageLimit, (t) => withGif(mentionMapRef.current.expand(t), gif?.url).length)
+    if (!fit) {
+      setMentionNotice(`The message is at its ${limit}-character limit.`)
+      return
+    }
+    setMessage(fit.text)
+    setMentionNotice(fit.cut ? `Cut to fit: the message takes up to ${limit} characters.` : '')
+    fitMessageHeight(ta)
+    if (fit.caret != null) {
+      requestAnimationFrame(() => {
+        const el = messageRef.current
+        if (el) { el.setSelectionRange(fit.caret, fit.caret); fitMessageHeight(el) }
+      })
+      setCaret(fit.caret)
     }
   }
   const isMentionPicked = useCallback((label) => mentionMapRef.current.has(label), [])
   const onMentionPick = useCallback((profile, range) => {
     const map = mentionMapRef.current
-    const label = map.label(profile)
+    // On trial until it fits: a declined pick must leave no label in the map
+    // (createMentionMap), or a later `@name` typed by hand becomes a mention.
+    const { label, expand } = map.trial(profile)
     const { text, caret: nextCaret } = insertMention(message, range, label)
-    if (withGif(map.expand(text), gif?.url).length > messageLimit) {
+    if (withGif(expand(text), gif?.url).length > messageLimit) {
       // `nostr:` + a 63-character npub, which is what every copy of the
       // message carries.
       setMentionNotice(`No room for @${label}: a mention takes 69 of the ${messageLimit.toLocaleString('en-US')} characters.`)
       return
     }
+    map.label(profile)
     setMessage(text)
     setCaret(nextCaret)
     setMentionNotice('')
@@ -635,8 +650,17 @@ export default function MultiLegBoostForm({
   // whatever `onRequestWallet` reported, so a connection made in the connect
   // modal, an at-rest unlock and a wallet connected in another tab all land
   // the same way.
+  //
+  // ⚠️ A RECORDING OR THE GIF PICKER CALLS IT OFF (the Coordinator's review,
+  // 2026-12-06). The connect modal can be closed, or the wallet connected in
+  // another tab, while the person records a clip or picks a GIF, and a
+  // resume then would pay with the message as it stood: no clip, the
+  // recording cancelled under them. The press that asked for the wallet was
+  // for the boost before they changed it, so they press Boost again.
   useEffect(() => {
-    if (!awaitingWallet || !walletStatus.connected) return
+    if (!awaitingWallet) return
+    if (voiceBusy || gifOpen) { setAwaitingWallet(false); return }
+    if (!walletStatus.connected) return
     if (phase !== 'form' || payStartedRef.current) return
     setAwaitingWallet(false)
     const sats = parseInt(amount, 10)
@@ -648,7 +672,7 @@ export default function MultiLegBoostForm({
       includeShare: true,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [awaitingWallet, walletStatus.connected, phase])
+  }, [awaitingWallet, walletStatus.connected, phase, voiceBusy, gifOpen])
 
   // Retry a SINGLE leg, in place — the modal stays on the done view and only
   // that row re-runs. Handles both 'failed' (confirmed not paid) and

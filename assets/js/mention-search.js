@@ -309,44 +309,90 @@ export function mentionLabel(profile) {
  *  handle. `expand(text)` is the published form: every registered `@label`
  *  becomes `nostr:npub1…`, then any `@npub1…` or bare `npub1…` the typist
  *  pasted is normalised to the same URI. Longest label first, and a label only
- *  matches when nothing word-like follows it, so `@reed` cannot eat `@reedbtc`. */
+ *  matches where the menu could have put it (see `expandWith`), so `@reed`
+ *  cannot eat `@reedbtc`.
+ *
+ *  ⚠️ A PICK THE FORM DECLINES LEAVES NO LABEL BEHIND (the Coordinator's
+ *  review, 2026-12-06). `trial(profile)` answers the label a pick would get
+ *  and the text as it would publish with it, registering nothing; the form
+ *  measures that and calls `label()` only for a pick it keeps. Registering
+ *  first meant a pick refused for want of room still sat in the map, and a
+ *  later `@reed` typed by hand silently became a mention and a `p` tag. */
 export function createMentionMap() {
   const byLabel = new Map()   // label → hex pubkey
+  function labelFor(profile) {
+    const pubkey = String(profile?.pubkey || '').toLowerCase()
+    const npub = profile?.npub || npubEncode(pubkey)
+    for (const [l, pk] of byLabel) if (pk === pubkey) return { label: l, pubkey }
+    let label = mentionLabel({ ...profile, npub })
+    if (byLabel.has(label) && byLabel.get(label) !== pubkey) label = `${label}_${npub.slice(5, 9)}`
+    return { label, pubkey }
+  }
   return {
     label(profile) {
-      const pubkey = String(profile?.pubkey || '').toLowerCase()
-      const npub = profile?.npub || npubEncode(pubkey)
-      for (const [l, pk] of byLabel) if (pk === pubkey) return l
-      let label = mentionLabel({ ...profile, npub })
-      if (byLabel.has(label) && byLabel.get(label) !== pubkey) label = `${label}_${npub.slice(5, 9)}`
+      const { label, pubkey } = labelFor(profile)
       byLabel.set(label, pubkey)
       return label
     },
+    trial(profile) {
+      const { label, pubkey } = labelFor(profile)
+      const withIt = new Map(byLabel).set(label, pubkey)
+      return { label, expand: (text) => expandWith(withIt, text) }
+    },
     has(label) { return byLabel.has(label) },
     get size() { return byLabel.size },
-    expand(text) {
-      let out = String(text || '')
-      const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length)
-      for (const label of labels) {
-        const npub = npubEncode(byLabel.get(label))
-        const re = new RegExp(`(^|[^\\p{L}\\p{N}_])@${escapeRe(label)}(?![\\p{L}\\p{N}_])`, 'gu')
-        out = out.replace(re, (m, lead) => `${lead}nostr:${npub}`)
-      }
-      return normaliseNpubs(out)
-    },
+    expand(text) { return expandWith(byLabel, text) },
   }
+}
+
+/* Where a mention may stand: the start, or after whitespace or an opening
+ * bracket or quote, the places `mentionQueryAt` opens the menu. An `@label`
+ * or an npub after anything else (`primal.net/@reed`, `?q=npub1…`,
+ * `reed@npub1…`) is part of something else and is left as typed. */
+const MENTION_LEAD = `(^|[\\s(\\[{"'“‘])`
+
+/* ⚠️ NOTHING INSIDE A LINK IS EVER A MENTION (the Coordinator's review,
+ * 2026-12-06). `https://nostr.band/?q=npub1…` and `https://x.com/#npub1…`
+ * were rewritten to `…?q=nostr:npub1…`, which broke the booster's link and
+ * then p-tagged (notified) the person in it, whom nobody mentioned. Every
+ * rule here runs on the text BETWEEN `http(s)://` links, each link kept
+ * exactly as typed. */
+function outsideLinks(text, fn) {
+  let out = '', at = 0
+  for (const m of text.matchAll(LINK_RE)) {
+    out += fn(text.slice(at, m.index)) + m[0]
+    at = m.index + m[0].length
+  }
+  return out + fn(text.slice(at))
+}
+
+function expandWith(byLabel, text) {
+  const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length)
+  const res = labels.map((label) => [
+    new RegExp(`${MENTION_LEAD}@${escapeRe(label)}(?![\\p{L}\\p{N}_])`, 'gu'),
+    npubEncode(byLabel.get(label)),
+  ])
+  return outsideLinks(String(text || ''), (part) => {
+    let out = part
+    for (const [re, npub] of res) out = out.replace(re, (m, lead) => `${lead}nostr:${npub}`)
+    return normaliseBetweenLinks(out)
+  })
 }
 
 function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
 
 const BECH32_BODY = '[023456789acdefghjklmnpqrstuvwxyz]+'
-const LOOSE_NPUB_RE = new RegExp(`(^|[^\\p{L}\\p{N}_:/@])@?(npub1${BECH32_BODY})(?![\\p{L}\\p{N}_])`, 'giu')
+const LOOSE_NPUB_RE = new RegExp(`${MENTION_LEAD}@?(npub1${BECH32_BODY})(?![\\p{L}\\p{N}_])`, 'giu')
 
-/** `@npub1…` and bare `npub1…` → `nostr:npub1…`, when the checksum holds. A
- *  string that merely begins `npub1` is left as typed. An existing `nostr:`
- *  URI is untouched, as is an npub inside a URL path. */
+/** `@npub1…` and bare `npub1…` → `nostr:npub1…`, when the checksum holds and
+ *  the npub stands where a mention may (`MENTION_LEAD`). A string that merely
+ *  begins `npub1` is left as typed, as is an existing `nostr:` URI and an npub
+ *  anywhere inside a link. */
 export function normaliseNpubs(text) {
-  return String(text || '').replace(LOOSE_NPUB_RE, (m, lead, npub) =>
+  return outsideLinks(String(text || ''), normaliseBetweenLinks)
+}
+function normaliseBetweenLinks(part) {
+  return part.replace(LOOSE_NPUB_RE, (m, lead, npub) =>
     pubkeyFromNpub(npub) ? `${lead}nostr:${npub}` : m)
 }
 
@@ -354,13 +400,18 @@ const NOSTR_PERSON_RE = new RegExp(`nostr:((?:npub|nprofile)1${BECH32_BODY})`, '
 
 /** Every person a published text mentions, as hex pubkeys, in order of first
  *  appearance: the `p` tags a signed note owes them (NIP-27). Only valid
- *  bech32; a corrupted URI names nobody rather than somebody else. */
+ *  bech32; a corrupted URI names nobody rather than somebody else. A URI
+ *  inside a link (`https://njump.me/nostr:npub1…`) is the link's, not a
+ *  mention, and earns no tag. */
 export function mentionedPubkeys(text) {
   const out = []
-  for (const m of String(text || '').matchAll(NOSTR_PERSON_RE)) {
-    const pk = pubkeyFromNpub(m[1])
-    if (pk && !out.includes(pk)) out.push(pk)
-  }
+  outsideLinks(String(text || ''), (part) => {
+    for (const m of part.matchAll(NOSTR_PERSON_RE)) {
+      const pk = pubkeyFromNpub(m[1])
+      if (pk && !out.includes(pk)) out.push(pk)
+    }
+    return part
+  })
   return out
 }
 
@@ -402,7 +453,81 @@ export function sliceOutsideMentions(text, max) {
       if (m.index + m[0].length > n) { cut = Math.min(cut, m.index); break }
     }
   }
-  return cut < n ? s.slice(0, cut).trimEnd() : s.slice(0, n)
+  if (cut < n) return s.slice(0, cut).trimEnd()
+  // ⚠️ NEVER HALF A CHARACTER (the Coordinator's review, 2026-12-06). The
+  // limit counts UTF-16 units, and an emoji is two: cut between them and the
+  // boostagram's JSON carries a lone surrogate, which serde_json (Helipad)
+  // refuses outright and a relay that re-serialises can turn into a different
+  // event id. A cut that would split a pair stops before it.
+  return s.slice(0, isLeadSurrogate(s.charCodeAt(n - 1)) ? n - 1 : n)
+}
+
+function isLeadSurrogate(code) { return code >= 0xd800 && code <= 0xdbff }
+
+/** The first `max` characters of a message whose LAST LINES ARE LINKS (a
+ *  picked GIF, the voice clip), the words yielding to the links.
+ *
+ *  ⚠️ A CUT FROM THE RIGHT TAKES THE LINKS FIRST, AND THEY ARE THE POINT (the
+ *  Coordinator's review, 2026-12-06). The keysend boostagram carries 200
+ *  characters: 108 of words and a voice clip's 95-character link made 204,
+ *  and a plain cut sent the guest's Helipad the words and no clip. So the
+ *  trailing link lines are kept whole, the last one first (the clip, then
+ *  the GIF), as many as fit, and the words above them take what is left
+ *  through `sliceOutsideMentions`. The same rule `composeVoiceMessage`
+ *  applies at the show note's 1500. A message with no trailing link, or one
+ *  whose last link alone is longer than the limit, is cut as before. */
+export function sliceKeepingLinks(text, max) {
+  const s = String(text || '').trim()
+  const n = Math.max(0, Math.floor(Number(max) || 0))
+  if (s.length <= n) return s
+  const lines = s.split('\n')
+  const links = []
+  while (lines.length > 1 && /^https?:\/\/\S+$/i.test(lines[lines.length - 1].trim())) {
+    links.unshift(lines.pop().trim())
+  }
+  if (!links.length) return sliceOutsideMentions(s, n)
+  const kept = []
+  let used = 0
+  for (let i = links.length - 1; i >= 0; i--) {
+    const cost = links[i].length + (kept.length ? 1 : 0)
+    if (used + cost > n) break
+    kept.unshift(links[i])
+    used += cost
+  }
+  if (!kept.length) return sliceOutsideMentions(s, n)
+  const words = sliceOutsideMentions(lines.join('\n').trimEnd(), Math.max(0, n - used - 1)).trimEnd()
+  return words ? `${words}\n${kept.join('\n')}` : kept.join('\n')
+}
+
+/** An edit to a composer's field, kept within `max` as `measure(text)` counts
+ *  it (the published length: mentions expanded, a GIF's line added).
+ *
+ *  A deletion is always taken, so a text already over the limit (a clip
+ *  attached after it was written) can still be shortened. An insertion that
+ *  does not fit is CUT TO FIT, never dropped: before mentions the field's
+ *  `maxLength` trimmed a long paste, and refusing the whole edit made a paste
+ *  vanish without a word (the Coordinator's review, 2026-12-06). The longest
+ *  start of the inserted text that fits is kept, never half a character.
+ *  Answers `{ text, caret, cut }`, or null when nothing of it fits. */
+export function fitEdit(prev, next, max, measure) {
+  const a = String(prev || ''), b = String(next || '')
+  if (b.length < a.length || measure(b) <= max) return { text: b, caret: null, cut: false }
+  let p = 0
+  const lim = Math.min(a.length, b.length)
+  while (p < lim && a[p] === b[p]) p++
+  let q = 0
+  while (q < lim - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++
+  const head = b.slice(0, p), tail = b.slice(b.length - q), ins = b.slice(p, b.length - q)
+  const take = (k) => ins.slice(0, k > 0 && isLeadSurrogate(ins.charCodeAt(k - 1)) ? k - 1 : k)
+  let lo = 0, hi = ins.length
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (measure(head + take(mid) + tail) <= max) lo = mid
+    else hi = mid - 1
+  }
+  const kept = take(lo)
+  if (!kept) return null
+  return { text: head + kept + tail, caret: head.length + kept.length, cut: true }
 }
 
 // ── bech32, both ways, for npub and nprofile ────────────────────────────────

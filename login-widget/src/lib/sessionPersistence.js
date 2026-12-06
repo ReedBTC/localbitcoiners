@@ -82,11 +82,26 @@ export function saveSession(record) {
     const { clientSecret, ...stripped } = record
     try { sessionStorage.setItem(NIP46_SECRET_KEY, clientSecret) } catch {}
     try { localStorage.setItem(SESSION_KEY, JSON.stringify(stripped)) } catch {}
-    // The at-rest copy, so the session outlives the tab. Best effort.
-    storeSecret(clientSecret).catch(() => {})
+    // The at-rest copy, so the session outlives the tab. Best effort, and
+    // written only while this login is still the saved session.
+    storeSecret(clientSecret, () => isSavedNip46(stripped)).catch(() => {})
     return
   }
   try { localStorage.setItem(SESSION_KEY, JSON.stringify(record)) } catch {}
+}
+
+// Is `record` still the saved session? Read from localStorage, so a logout
+// in another tab answers no too. storeSecret asks it just before writing,
+// so a wrap still running when the member logs out leaves nothing at rest.
+function isSavedNip46(record) {
+  try {
+    const cur = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null')
+    return cur?.method === 'nip46'
+      && cur.userPubkey === record?.userPubkey
+      && cur.bunkerPointer?.pubkey === record?.bunkerPointer?.pubkey
+  } catch {
+    return false
+  }
 }
 
 export function loadSession() {
@@ -284,7 +299,9 @@ export async function restoreSession(record) {
       // installed app was closed): the at-rest copy is the session. Re-seed
       // sessionStorage so the next loadSession in this tab has it without a
       // second IndexedDB round trip.
-      clientSecret = await readSecret()
+      // Could not look (IndexedDB or WebCrypto failing for now) is not "no
+      // copy": transient, so the copy survives to the next attempt.
+      try { clientSecret = await readSecret() } catch { return { kind: 'transient' } }
       if (!isHex64(clientSecret)) return { kind: 'permanent' }
       try { sessionStorage.setItem(NIP46_SECRET_KEY, clientSecret) } catch {}
     }
@@ -295,7 +312,7 @@ export async function restoreSession(record) {
     // tab still holds its secret, so wrap it now, and the session survives
     // this tab's eviction rather than only after the next login. After the
     // record's checks, so a record about to be cleared is not re-armed.
-    if (!hasSecret()) storeSecret(clientSecret).catch(() => {})
+    if (!hasSecret()) storeSecret(clientSecret, () => isSavedNip46(record)).catch(() => {})
     try {
       const signer = restoreFromSession({
         ndk,

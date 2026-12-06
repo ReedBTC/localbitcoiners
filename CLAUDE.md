@@ -109,7 +109,12 @@ Things that fail silently if missed:
   `saveSession` writes it, `clearSession` drops it, and `restoreSession` reads
   it only when the tab's copy is gone, re-seeding sessionStorage. A session
   saved before this change is wrapped on its next restore, after the record's
-  checks pass. A dump of either store is useless alone; a script live on the
+  checks pass. A write lands only if no logout or newer login came since it
+  began (a generation counter, and `isSavedNip46` read from localStorage so
+  another tab's logout counts), and `readSecret` THROWS when it could not
+  look (IndexedDB or WebCrypto failing), which the restore answers
+  `transient`: a passing iOS failure must not read as "no copy" and get a
+  good copy deleted by the logout that follows. A dump of either store is useless alone; a script live on the
   origin can unwrap it, which was already true of the sessionStorage copy.
   An extension login never had the problem, and an nsec login is still never
   persisted.
@@ -143,9 +148,14 @@ Send. Things that fail silently if missed:
   wallet connection strings in every spelling (`nostrwalletconnect://`,
   percent-encoded), signer links, `nsec`/`ncryptsec`, invoices, LNURLs, a
   Blossom `Nostr …` authorisation, any run of 64+ hex, recovery-phrase word
-  lists, and labelled secrets (`clientSecret`, `privateKey`, `preimage`, …).
-  The bug watcher redacts nsec again; this is the first line. A new secret
-  shape goes there with a case in `test-bug-report.mjs`.
+  lists (lower case, Title Case or capitals, one case per run), labelled
+  secrets (`clientSecret`, `privateKey`, `preimage`, …), the name of an email
+  or Lightning address (the domain stays) and IPv4/IPv6 addresses. The text
+  is percent-decoded twice first, so an encoded signer link inside another
+  URL is caught whole (the Coordinator's blocker, 2026-12-06). The bug
+  watcher redacts nsec again; this is the first line. A new secret shape
+  goes there with a case in `test-bug-report.mjs`. A report's screenshot is
+  uploaded with a single-use key, as its note is signed.
 - **Where it appears**: in the widget, the error lines of both boost forms
   (`MultiLegBoostForm`, `ExternalBoostModal` and its note line), the voice
   recorder, the login screen, the wallet-connect modal, the error toasts and
@@ -700,6 +710,14 @@ if missed:
   `buildBoostagram`, `buildLnurlComment`'s `commentAllowed`, the show note's
   1500) go through `sliceOutsideMentions`, which drops a mention it cannot
   keep whole.
+- **Nothing inside a link is a mention, and a declined pick leaves no
+  label.** Every rule (`expandWith`, `normaliseNpubs`, `mentionedPubkeys`)
+  runs between `http(s)://` links and only where the menu could have put a
+  mention (`MENTION_LEAD`: the start, whitespace, an opening bracket or
+  quote), so `?q=npub1…` or `primal.net/@reed` stays a working link and
+  notifies nobody. A pick is measured on `map.trial(profile)` and
+  registered with `map.label()` only when it fits. An edit past the limit
+  is cut to fit with a line saying so (`fitEdit`), never dropped silently.
 - **`p` tags only on a note the booster signs.** `buildEpisodeBoostShareTemplate`
   and the external builders take `mentionPubkeys` (default empty); the forms
   pass it on the donor route alone. The show note `/api/sign-boost` signs
@@ -741,6 +759,11 @@ linked, stays in the picker. Things that fail silently if missed:
   does not fit. `sliceOutsideMentions` drops any `http(s)://` link the cut
   would land in, whole, as it drops a mention, so the TLV's 200, an LNURL
   `commentAllowed` and the show note's 1500 never leave half an address.
+  The TLV and LNURL cuts go through `sliceKeepingLinks`: the trailing link
+  lines (the clip, then the GIF) are kept whole as far as they fit and the
+  WORDS are cut, so a guest's Helipad gets the voice clip however long the
+  words were (the Coordinator's review, 2026-12-06). No cut splits an
+  emoji: a lone surrogate makes Helipad refuse the whole TLV.
 - **The picker lies over the card with the form `inert` under it.** The
   Podcast Boosts modal renders it in the card; the show and episode form sits
   inside the card's scrolling body, so its wrapper passes the card element
