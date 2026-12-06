@@ -55,7 +55,7 @@ import LoginButton from './LoginButton.jsx'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
 import GifPicker from './GifPicker.jsx'
 import { withGif } from '../lib/gif.js'
-import { createMentionMap, insertMention, mentionedPubkeys, fitEdit, wellFormed, utf8Bytes } from '../../../assets/js/mention-search.js'
+import { createMentionMap, insertMention, mentionedPubkeys, fitEdit, wellFormed, boostagramBytes } from '../../../assets/js/mention-search.js'
 import ReportLink from './ReportLink.jsx'
 
 // ⚠️ WHAT A BOOST IS "FROM" WHEN NOBODY TYPED ANYTHING. It fills the
@@ -309,9 +309,10 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
    * `expandedMessage` is the only form of the message anything below this
    * reads: the TLV, the note template, the presign, the repay and the counter.
    *
-   * ⚠️ THE CAP IS MEASURED ON THE EXPANDED TEXT, IN UTF-8 BYTES.
-   * MAX_MESSAGE_BYTES (200) is the boostagram's limit (the keysend onion
-   * counts bytes, so an emoji is 4) and a mention is 69 of it (`nostr:` + the
+   * ⚠️ THE CAP IS MEASURED ON THE EXPANDED TEXT, IN BYTES AS THE RECORD
+   * CARRIES THEM (`boostagramBytes`). MAX_MESSAGE_BYTES (200) is the
+   * boostagram's limit (the keysend onion counts bytes, so an emoji is 4 and
+   * a line break or a quote 2) and a mention is 69 of it (`nostr:` + the
    * npub),
    * so the field's own length is not the number that matters: `onChange`
    * refuses an edit whose expansion would not fit (a deletion is always
@@ -349,7 +350,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   const expandedMessage = useMemo(() => wellFormed(withGif(mentionMapRef.current.expand(message), gif?.url)), [message, gif])
   // What the link costs out of the cap: its own characters, and the line
   // break when there are words above it.
-  const gifChars = gif ? utf8Bytes(expandedMessage) - utf8Bytes(withGif(mentionMapRef.current.expand(message), '')) : 0
+  const gifChars = gif ? boostagramBytes(expandedMessage) - boostagramBytes(withGif(mentionMapRef.current.expand(message), '')) : 0
   const mentionPubkeys = useMemo(() => mentionedPubkeys(expandedMessage), [expandedMessage])
   // Set at the press (startPay); declared here, before the handlers below
   // read it.
@@ -376,13 +377,13 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   function onMessageChange(e) {
     const ta = e.target
     setCaret(ta.selectionStart)
-    const fit = fitEdit(message, ta.value, MAX_MESSAGE_BYTES, (t) => utf8Bytes(withGif(mentionMapRef.current.expand(t), gif?.url)))
+    const fit = fitEdit(message, ta.value, MAX_MESSAGE_BYTES, (t) => boostagramBytes(withGif(mentionMapRef.current.expand(t), gif?.url)))
     if (!fit) {
-      setMentionNotice(`The message is at its limit of ${MAX_MESSAGE_BYTES}.`)
+      setMentionNotice(`The message is at its limit of ${MAX_MESSAGE_BYTES}; an emoji counts as 4.`)
       return
     }
     setMessage(fit.text)
-    setMentionNotice(fit.cut ? `Cut to fit: the message takes up to ${MAX_MESSAGE_BYTES}.` : '')
+    setMentionNotice(fit.cut ? `Cut to fit: the message takes up to ${MAX_MESSAGE_BYTES}; an emoji counts as 4.` : '')
     if (fit.caret != null) {
       requestAnimationFrame(() => messageRef.current?.setSelectionRange(fit.caret, fit.caret))
       setCaret(fit.caret)
@@ -396,7 +397,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
     // (createMentionMap), or a later `@name` typed by hand becomes a mention.
     const { label, expand } = map.trial(profile)
     const { text, caret: nextCaret } = insertMention(message, range, label)
-    if (utf8Bytes(withGif(expand(text), gif?.url)) > MAX_MESSAGE_BYTES) {
+    if (boostagramBytes(withGif(expand(text), gif?.url)) > MAX_MESSAGE_BYTES) {
       // `nostr:` + a 63-character npub, which is what the wire carries.
       setMentionNotice(`No room for @${label}: a mention takes 69 of the ${MAX_MESSAGE_BYTES}.`)
       return
@@ -419,9 +420,9 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   function onGifPick(picked) {
     if (payStartedRef.current) { closeGifPicker(); return }
     const words = mentionMapRef.current.expand(message)
-    const whole = utf8Bytes(withGif(words, picked.url))
+    const whole = boostagramBytes(withGif(words, picked.url))
     if (whole > MAX_MESSAGE_BYTES) {
-      setMentionNotice(`No room for that GIF: its link takes ${whole - utf8Bytes(withGif(words, ''))} of the ${MAX_MESSAGE_BYTES}. Shorten the message and pick it again.`)
+      setMentionNotice(`No room for that GIF: its link takes ${whole - boostagramBytes(withGif(words, ''))} of the ${MAX_MESSAGE_BYTES}. Shorten the message and pick it again.`)
     } else {
       setGif(picked)
       setMentionNotice('')
@@ -1328,7 +1329,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                         className="disabled:opacity-40 disabled:cursor-not-allowed shrink-0 px-2 py-0.5 rounded-md border border-[var(--modal-line,#d4c4a0)] text-[11px] font-semibold tracking-wide text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)] transition-colors">GIF</button>
                       <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice}</p>
                     </div>
-                    <p className="text-[10px] text-[var(--muted,#6b5a3e)] text-right shrink-0">{utf8Bytes(expandedMessage)}/{MAX_MESSAGE_BYTES}</p>
+                    <p className="text-[10px] text-[var(--muted,#6b5a3e)] text-right shrink-0">{boostagramBytes(expandedMessage)}/{MAX_MESSAGE_BYTES}</p>
                   </div>
                   {/* One animated <img>, the small preview and never the
                       original file (often megabytes). The grid's rule against

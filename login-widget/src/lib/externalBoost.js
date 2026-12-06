@@ -55,7 +55,6 @@ import {
   toTlvHex,
   toWeblnRecords,
   randomPreimageHex,
-  MAX_MESSAGE_BYTES,
 } from './externalBoostagram.js'
 import { confirmViaWallet, keysendPaymentHash } from './paymentLookup.js'
 

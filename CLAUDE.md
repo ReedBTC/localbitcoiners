@@ -717,13 +717,17 @@ if missed:
   count under the field; it was 10,000 without a clip, and the show note
   silently dropped whatever passed 1,500. A clip attached to words already
   near the limit turns the count red and says the words will be cut. A
-  keysend boostagram counts UTF-8 BYTES, the onion's unit (1,300 bytes shared
-  with the route; a record that does not fit fails the leg, it is not cut;
-  counted in characters, 200 emoji were 400 bytes): 300 for the show form's
-  guest node legs (`SHOW_KEYSEND_MESSAGE_BYTES`; the record is at most about
-  965 bytes against 983 at five hops, held in `test-mentions.mjs`) and 200
-  for the Podcast Boosts form (`MAX_MESSAGE_BYTES`, its counter and every
-  cut). That form's record still carries the Boost Me Bitch link in both
+  keysend boostagram counts BYTES as the record carries them, the onion's
+  unit (1,300 bytes shared with the route; a record that does not fit fails
+  the leg, it is not cut; counted in characters, 200 emoji were 400 bytes).
+  `boostagramBytes` is the UTF-8 of the JSON string, so a line break, a quote
+  or a tab is 2 and another control character 6 (the Coordinator's review:
+  80 short lines counted as plain UTF-8 went 11 bytes over). 300 for the
+  show form's guest node legs (`SHOW_KEYSEND_MESSAGE_BYTES`), 200 for the
+  Podcast Boosts form (`MAX_MESSAGE_BYTES`, its counter and every cut), and
+  the record's `sender_name` at most 80 (`MAX_SENDER_NAME_BYTES`; a profile
+  name has no cap of its own). The worst record is held under 983 bytes, a
+  five-hop onion, in `test-mentions.mjs`. That form's record still carries the Boost Me Bitch link in both
   `url` and `boost_link`; OnlyBoosts' 300 needs their shorter link fields
   first (their money-paths.md, "The Boostagram Message Cap").
 - **Nothing inside a link is a mention, and a declined pick leaves no

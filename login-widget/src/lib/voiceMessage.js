@@ -49,9 +49,9 @@ export const VOICE_TEXT_MAX = SHOW_NOTE_MAX_MESSAGE - VOICE_URL_LENGTH - 1
 
 // ⚠️ THE TEXT IS THE MENTION-EXPANDED MESSAGE, AND THE CUT NEVER LANDS INSIDE
 // A MENTION. The form expands `@label` to `nostr:npub1…` (69 characters)
-// BEFORE composing, so the cut sees what will be published; the field measures
-// the expanded text against VOICE_TEXT_MAX already, and this cut is what still
-// bites when a clip is attached to a text written longer than that. A cut
+// BEFORE composing, so the cut sees what will be published; the field counts
+// the clip's line toward its 1,500 already, and this cut is what still bites
+// when a clip is attached to a text written longer than that. A cut
 // mid-npub would name nobody, so `sliceOutsideMentions` drops a mention it
 // cannot keep whole.
 //

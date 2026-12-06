@@ -223,7 +223,8 @@ export default function MultiLegBoostForm({
   const hasClip = !!(allowVoice && voiceClip)
   // What a composed body (expanded words and the GIF's line) costs once the
   // voice clip's line is added at the press (`composeVoiceMessage`): the
-  // counter, the field, a mention and a GIF are all held to this.
+  // counter, the field, a mention and a GIF are all held to this, on the
+  // trimmed body, since that is what is sent.
   const sentLength = useCallback(
     (body) => body.length + (hasClip ? (body.trim() ? 1 : 0) + VOICE_URL_LENGTH : 0),
     [hasClip],
@@ -234,6 +235,9 @@ export default function MultiLegBoostForm({
   const overNotice = usedChars > messageLimit
     ? `${(usedChars - messageLimit).toLocaleString('en-US')} over: the end of your words will be cut to make room for the voice message.`
     : ''
+  // A clip attached or removed changes the count, so a "Cut to fit" or
+  // "No room" line from before it no longer describes the field.
+  useEffect(() => { setMentionNotice('') }, [hasClip])
   // What the link costs out of the limit: its own characters, and the line
   // break when there are words above it.
   const gifChars = gif ? expandedMessage.length - withGif(mentionMapRef.current.expand(message), '').length : 0
@@ -244,7 +248,7 @@ export default function MultiLegBoostForm({
     const ta = e.target
     setCaret(ta.selectionStart)
     const limit = messageLimit.toLocaleString('en-US')
-    const fit = fitEdit(message, ta.value, messageLimit, (t) => sentLength(withGif(mentionMapRef.current.expand(t), gif?.url)))
+    const fit = fitEdit(message, ta.value, messageLimit, (t) => sentLength(withGif(mentionMapRef.current.expand(t), gif?.url).trim()))
     if (!fit) {
       setMentionNotice(`The message is at its ${limit}-character limit.`)
       return
@@ -267,7 +271,7 @@ export default function MultiLegBoostForm({
     // (createMentionMap), or a later `@name` typed by hand becomes a mention.
     const { label, expand } = map.trial(profile)
     const { text, caret: nextCaret } = insertMention(message, range, label)
-    if (sentLength(withGif(expand(text), gif?.url)) > messageLimit) {
+    if (sentLength(withGif(expand(text), gif?.url).trim()) > messageLimit) {
       // `nostr:` + a 63-character npub, which is what every copy of the
       // message carries.
       setMentionNotice(`No room for @${label}: a mention takes 69 of the ${messageLimit.toLocaleString('en-US')} characters.`)
@@ -290,9 +294,9 @@ export default function MultiLegBoostForm({
   }
   function onGifPick(picked) {
     const words = mentionMapRef.current.expand(message)
-    const whole = sentLength(withGif(words, picked.url))
+    const whole = sentLength(withGif(words, picked.url).trim())
     if (whole > messageLimit) {
-      setMentionNotice(`No room for that GIF: its link takes ${whole - sentLength(withGif(words, ''))} of the ${messageLimit.toLocaleString('en-US')} characters. Shorten the message and pick it again.`)
+      setMentionNotice(`No room for that GIF: its link takes ${whole - sentLength(withGif(words, '').trim())} of the ${messageLimit.toLocaleString('en-US')} characters. Shorten the message and pick it again.`)
     } else {
       setGif(picked)
       setMentionNotice('')

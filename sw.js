@@ -317,7 +317,9 @@
 // lb-v119 (2026-12-06): the boost message is counted the way it is sent: the
 // show and episode form to 1,500 with the GIF and the voice clip, a counter
 // under the field; keysend records in bytes (300 a guest, 200 Podcast Boosts).
-const VERSION = 'lb-v119';
+// lb-v120 (2026-12-06): the Coordinator's review: bytes counted as the
+// record's JSON carries them, the record's name bounded at 80 bytes.
+const VERSION = 'lb-v120';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

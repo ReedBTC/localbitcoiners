@@ -11,7 +11,7 @@
  * the podcasters' tooling (Helipad, etc.) parses our boosts like any other.
  */
 
-import { sliceOutsideMentions, sliceKeepingLinks, mentionedPubkeys, wellFormed } from '../../../assets/js/mention-search.js'
+import { sliceOutsideMentions, sliceKeepingLinks, sliceBytes, mentionedPubkeys, wellFormed } from '../../../assets/js/mention-search.js'
 import { splitGif } from './gif.js'
 
 const TLV_BOOSTAGRAM = 7629169  // Podcasting 2.0 TLV record for the boostagram JSON
@@ -35,8 +35,13 @@ export const MAX_MESSAGE_BYTES = 200
 // bytes before the message (Ep. 036, a 40-character name, the sender id),
 // against roughly 983 that five hops leave (1,300 less 55 per intermediate
 // hop and 97 for the final hop's own records, OnlyBoosts' figures).
-// `scripts/test-mentions.mjs` holds the sum.
+// `scripts/test-mentions.mjs` holds the sum. Both budgets are counted as the
+// record carries the text (`boostagramBytes`: a line break or a quote is 2).
 export const SHOW_KEYSEND_MESSAGE_BYTES = 300
+// The name in the record: a typed name is 40 characters (up to 120 bytes of
+// ★), and a signed-in donor's profile name has no cap of its own, so the
+// record bounds it (the Coordinator's review, 2026-12-06).
+export const MAX_SENDER_NAME_BYTES = 80
 // Rides in the TLV record, so it is what the recipient's Helipad (or any other
 // boostagram reader) shows as the sending app. Left as LB's on fork; every
 // boost sent before this was mislabelled to the podcaster.
@@ -158,7 +163,7 @@ export function buildBoostagram({
   // clip): a guest's Helipad gets the clip whatever the words cost. Counted
   // in bytes, the onion's unit (see MAX_MESSAGE_BYTES).
   if (msg) b.message = wellFormed(sliceKeepingLinks(msg, messageBytes, { bytes: true }))
-  if (senderName) b.sender_name = wellFormed(senderName)
+  if (senderName) b.sender_name = sliceBytes(wellFormed(senderName), MAX_SENDER_NAME_BYTES).trim()
   if (senderPubkey) b.sender_id = senderPubkey
   if (showTitle) b.podcast = showTitle
   if (episodeTitle) b.episode = episodeTitle

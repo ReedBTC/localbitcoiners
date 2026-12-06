@@ -444,16 +444,17 @@ export function wellFormed(text) {
  *  field allowed is still cut later in four places (the voice clip's link
  *  taking its room, the keysend boostagram's byte budget, an LNURL
  *  recipient's `commentAllowed`, the site-signed show note's 1500), and each
- *  of those cuts goes through this. `{ bytes: true }` counts `max` in UTF-8
- *  bytes, which is how a keysend onion counts. */
+ *  of those cuts goes through this. `{ bytes: true }` counts `max` in
+ *  `boostagramBytes`, which is how a keysend onion counts. */
 const LINK_RE = /https?:\/\/\S+/gi
 export function sliceOutsideMentions(text, max, { bytes = false } = {}) {
   const s = String(text || '')
-  const m = Math.max(0, Math.floor(Number(max) || 0))
-  if ((bytes ? utf8Bytes(s) : s.length) <= m) return s
-  // With `bytes`, `max` is UTF-8 bytes (a keysend boostagram's budget is the
-  // onion's, in bytes) and becomes the longest start that fits, in units.
-  const n = bytes ? unitsWithinBytes(s, m) : m
+  const lim = Math.max(0, Math.floor(Number(max) || 0))
+  if ((bytes ? boostagramBytes(s) : s.length) <= lim) return s
+  // With `bytes`, `max` is bytes as a keysend boostagram carries them
+  // (`boostagramBytes`; the onion's budget is in bytes) and becomes the
+  // longest start that fits, in units.
+  const n = bytes ? unitsWithinBytes(s, lim) : lim
   // The earliest start of anything the limit lands inside. A mention inside a
   // link (`https://…/nostr:npub1…`) can straddle the limit only when the link
   // does too, and the link starts first, so the minimum covers both.
@@ -477,23 +478,45 @@ export function sliceOutsideMentions(text, max, { bytes = false } = {}) {
 function isLeadSurrogate(code) { return code >= 0xd800 && code <= 0xdbff }
 function isTrailSurrogate(code) { return code >= 0xdc00 && code <= 0xdfff }
 
-/** UTF-8 bytes of `text`, as a keysend boostagram carries it. An emoji is 4,
- *  an accented letter 2, a mention or a link one per character. */
+/** UTF-8 bytes of `text`. An emoji is 4, an accented letter 2. */
 const UTF8 = new TextEncoder()
 export function utf8Bytes(text) { return UTF8.encode(String(text || '')).length }
 
-// How many UTF-16 units of `s` fit in `max` UTF-8 bytes, never half a pair (a
-// lone surrogate is encoded as U+FFFD, 3 bytes, as TextEncoder does).
+/** Bytes `text` takes inside a keysend boostagram, which rides the onion as
+ *  `JSON.stringify(boostagram)`: the UTF-8 of its JSON string form, without
+ *  the two quotes. So a line break, a quote, a backslash or a tab is 2 there
+ *  (`\n`), another control character or a lone surrogate 6 (`\u0001`), on top
+ *  of an emoji's 4 (the Coordinator's review, 2026-12-06: 80 short lines went
+ *  11 bytes over a five-hop onion counted as plain UTF-8). Every byte budget
+ *  in the boost forms is counted this way. */
+export function boostagramBytes(text) { return utf8Bytes(JSON.stringify(String(text || ''))) - 2 }
+
+// One character's `boostagramBytes`.
+function charBytes(ch) {
+  const cp = ch.codePointAt(0)
+  if (cp === 0x22 || cp === 0x5c || cp === 0x08 || cp === 0x09 || cp === 0x0a || cp === 0x0c || cp === 0x0d) return 2
+  if (cp < 0x20 || (cp >= 0xd800 && cp <= 0xdfff)) return 6
+  return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4
+}
+
+// How many UTF-16 units of `s` fit in `max` boostagram bytes, whole
+// characters only, so never half a pair.
 function unitsWithinBytes(s, max) {
   let used = 0, units = 0
   for (const ch of s) {
-    const cp = ch.codePointAt(0)
-    const b = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4
+    const b = charBytes(ch)
     if (used + b > max) break
     used += b
     units += ch.length
   }
   return units
+}
+
+/** The longest start of `text` that takes at most `max` boostagram bytes,
+ *  whole characters only (a name in the TLV, say). */
+export function sliceBytes(text, max) {
+  const s = String(text || '')
+  return s.slice(0, unitsWithinBytes(s, Math.max(0, Math.floor(Number(max) || 0))))
 }
 
 /** The first `max` characters of a message whose LAST LINES ARE LINKS (a
@@ -511,8 +534,10 @@ function unitsWithinBytes(s, max) {
 export function sliceKeepingLinks(text, max, { bytes = false } = {}) {
   const s = String(text || '').trim()
   const n = Math.max(0, Math.floor(Number(max) || 0))
-  const size = bytes ? utf8Bytes : (t) => t.length
+  const size = bytes ? boostagramBytes : (t) => t.length
   if (size(s) <= n) return s
+  // The line break between kept lines: 2 in the boostagram's JSON (`\n`).
+  const sep = size('\n')
   const lines = s.split('\n')
   const links = []
   while (lines.length > 1 && /^https?:\/\/\S+$/i.test(lines[lines.length - 1].trim())) {
@@ -522,13 +547,13 @@ export function sliceKeepingLinks(text, max, { bytes = false } = {}) {
   const kept = []
   let used = 0
   for (let i = links.length - 1; i >= 0; i--) {
-    const cost = size(links[i]) + (kept.length ? 1 : 0)
+    const cost = size(links[i]) + (kept.length ? sep : 0)
     if (used + cost > n) break
     kept.unshift(links[i])
     used += cost
   }
   if (!kept.length) return sliceOutsideMentions(s, n, { bytes })
-  const words = sliceOutsideMentions(lines.join('\n').trimEnd(), Math.max(0, n - used - 1), { bytes }).trimEnd()
+  const words = sliceOutsideMentions(lines.join('\n').trimEnd(), Math.max(0, n - used - sep), { bytes }).trimEnd()
   return words ? `${words}\n${kept.join('\n')}` : kept.join('\n')
 }
 
