@@ -347,56 +347,52 @@ export function createMentionMap() {
 
 /* Where a mention may stand: the start, or after whitespace or an opening
  * bracket or quote, the places `mentionQueryAt` opens the menu. An `@label`
- * or an npub after anything else (`primal.net/@reed`, `?q=npub1…`,
- * `reed@npub1…`) is part of something else and is left as typed. */
+ * after anything else (`primal.net/@reed`, `reed@reed`) is part of something
+ * else and is left as typed. A pasted npub may also follow a comma, a
+ * semicolon, an exclamation mark or a dash (prose), but never `/ = # ? & . :
+ * @`, which put it inside an address. */
 const MENTION_LEAD = `(^|[\\s(\\[{"'“‘])`
+const NPUB_LEAD = `(^|[\\s(\\[{"'“‘,;!—–])`
 
-/* ⚠️ NOTHING INSIDE A LINK IS EVER A MENTION (the Coordinator's review,
- * 2026-12-06). `https://nostr.band/?q=npub1…` and `https://x.com/#npub1…`
- * were rewritten to `…?q=nostr:npub1…`, which broke the booster's link and
- * then p-tagged (notified) the person in it, whom nobody mentioned. Every
- * rule here runs on the text BETWEEN `http(s)://` links, each link kept
- * exactly as typed. */
-function outsideLinks(text, fn) {
-  let out = '', at = 0
-  for (const m of text.matchAll(LINK_RE)) {
-    out += fn(text.slice(at, m.index)) + m[0]
-    at = m.index + m[0].length
-  }
-  return out + fn(text.slice(at))
-}
+/* ⚠️ NOTHING INSIDE A LINK IS EVER A MENTION, AND A MENTION GLUED TO ONE IS
+ * NONE EITHER (the Coordinator's reviews, 2026-12-06). `https://nostr.band/
+ * ?q=npub1…` was rewritten to `…?q=nostr:npub1…`, which broke the booster's
+ * link and p-tagged (notified) a person nobody mentioned; and `@reedhttps://
+ * x.com/a`, cut at the link, became `nostr:npub1…https://…`, which no client
+ * reads. So every rule here is one regex whose FIRST alternative is a whole
+ * link: scanning left to right, a link is consumed in one piece and left as
+ * typed, and a label is tested against the character that really follows it
+ * (a letter, for a glued link). Case-blind for the scheme without the `i`
+ * flag, which the labels must not have. */
+const LINK_SRC = '[Hh][Tt][Tt][Pp][Ss]?:\\/\\/\\S+'
 
 function expandWith(byLabel, text) {
+  let out = String(text || '')
   const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length)
-  const res = labels.map((label) => [
-    new RegExp(`${MENTION_LEAD}@${escapeRe(label)}(?![\\p{L}\\p{N}_])`, 'gu'),
-    npubEncode(byLabel.get(label)),
-  ])
-  return outsideLinks(String(text || ''), (part) => {
-    let out = part
-    for (const [re, npub] of res) out = out.replace(re, (m, lead) => `${lead}nostr:${npub}`)
-    return normaliseBetweenLinks(out)
-  })
+  if (labels.length) {
+    // Longest first, so `@reedbtc` is never read as `@reed` + "btc".
+    const re = new RegExp(`(${LINK_SRC})|${MENTION_LEAD}@(${labels.map(escapeRe).join('|')})(?![\\p{L}\\p{N}_])`, 'gu')
+    out = out.replace(re, (m, link, lead, label) => (link ? m : `${lead}nostr:${npubEncode(byLabel.get(label))}`))
+  }
+  return normaliseNpubs(out)
 }
 
 function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
 
 const BECH32_BODY = '[023456789acdefghjklmnpqrstuvwxyz]+'
-const LOOSE_NPUB_RE = new RegExp(`${MENTION_LEAD}@?(npub1${BECH32_BODY})(?![\\p{L}\\p{N}_])`, 'giu')
+const LOOSE_NPUB_RE = new RegExp(`(${LINK_SRC})|${NPUB_LEAD}@?(npub1${BECH32_BODY})(?![\\p{L}\\p{N}_])`, 'giu')
 
 /** `@npub1…` and bare `npub1…` → `nostr:npub1…`, when the checksum holds and
- *  the npub stands where a mention may (`MENTION_LEAD`). A string that merely
- *  begins `npub1` is left as typed, as is an existing `nostr:` URI and an npub
+ *  the npub stands where one may (`NPUB_LEAD`). A string that merely begins
+ *  `npub1` is left as typed, as is an existing `nostr:` URI and an npub
  *  anywhere inside a link. */
 export function normaliseNpubs(text) {
-  return outsideLinks(String(text || ''), normaliseBetweenLinks)
-}
-function normaliseBetweenLinks(part) {
-  return part.replace(LOOSE_NPUB_RE, (m, lead, npub) =>
-    pubkeyFromNpub(npub) ? `${lead}nostr:${npub}` : m)
+  return String(text || '').replace(LOOSE_NPUB_RE, (m, link, lead, npub) =>
+    (!link && pubkeyFromNpub(npub) ? `${lead}nostr:${npub}` : m))
 }
 
 const NOSTR_PERSON_RE = new RegExp(`nostr:((?:npub|nprofile)1${BECH32_BODY})`, 'gi')
+const PERSON_OR_LINK_RE = new RegExp(`(${LINK_SRC})|${NOSTR_PERSON_RE.source}`, 'gi')
 
 /** Every person a published text mentions, as hex pubkeys, in order of first
  *  appearance: the `p` tags a signed note owes them (NIP-27). Only valid
@@ -405,14 +401,26 @@ const NOSTR_PERSON_RE = new RegExp(`nostr:((?:npub|nprofile)1${BECH32_BODY})`, '
  *  mention, and earns no tag. */
 export function mentionedPubkeys(text) {
   const out = []
-  outsideLinks(String(text || ''), (part) => {
-    for (const m of part.matchAll(NOSTR_PERSON_RE)) {
-      const pk = pubkeyFromNpub(m[1])
-      if (pk && !out.includes(pk)) out.push(pk)
-    }
-    return part
-  })
+  for (const m of String(text || '').matchAll(PERSON_OR_LINK_RE)) {
+    if (m[1]) continue
+    const pk = pubkeyFromNpub(m[2])
+    if (pk && !out.includes(pk)) out.push(pk)
+  }
   return out
+}
+
+/** The text with every unpaired surrogate replaced by U+FFFD. ⚠️ The one
+ *  well-formedness pass (the Coordinator's review, 2026-12-06): the cuts
+ *  below never split a pair, but a field edit, a pasted fragment or a typed
+ *  name could still carry half of one, and a lone surrogate in a boostagram's
+ *  JSON makes Helipad refuse it and a re-serialising relay disagree on an
+ *  event id. The forms pass the expanded message through it, and the keysend
+ *  boostagram passes its message and name. */
+export function wellFormed(text) {
+  const s = String(text ?? '')
+  return typeof s.toWellFormed === 'function'
+    ? s.toWellFormed()
+    : s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '�')
 }
 
 /** The first `max` characters of `text`, never ending inside a person URI
@@ -463,6 +471,7 @@ export function sliceOutsideMentions(text, max) {
 }
 
 function isLeadSurrogate(code) { return code >= 0xd800 && code <= 0xdbff }
+function isTrailSurrogate(code) { return code >= 0xdc00 && code <= 0xdfff }
 
 /** The first `max` characters of a message whose LAST LINES ARE LINKS (a
  *  picked GIF, the voice clip), the words yielding to the links.
@@ -511,12 +520,22 @@ export function sliceKeepingLinks(text, max) {
  *  Answers `{ text, caret, cut }`, or null when nothing of it fits. */
 export function fitEdit(prev, next, max, measure) {
   const a = String(prev || ''), b = String(next || '')
-  if (b.length < a.length || measure(b) <= max) return { text: b, caret: null, cut: false }
+  const mb = measure(b)
+  if (mb <= max) return { text: b, caret: null, cut: false }
+  // ⚠️ A deletion is taken only when it does not lengthen what is published
+  // (the Coordinator's review, 2026-12-06): deleting the letter that kept
+  // `@reedx` from being a mention grows the text by the URI's length, and
+  // past the limit a later cut drops the mention while its `p` tag stays.
+  if (b.length < a.length) return mb <= measure(a) ? { text: b, caret: null, cut: false } : null
   let p = 0
   const lim = Math.min(a.length, b.length)
   while (p < lim && a[p] === b[p]) p++
   let q = 0
   while (q < lim - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++
+  // Never inside a pair: typing 🙀 just before 😀 shares the lead unit, and
+  // the diff would otherwise begin the insertion on a trail unit.
+  if (p > 0 && isLeadSurrogate(b.charCodeAt(p - 1))) p--
+  if (q > 0 && isTrailSurrogate(b.charCodeAt(b.length - q))) q--
   const head = b.slice(0, p), tail = b.slice(b.length - q), ins = b.slice(p, b.length - q)
   const take = (k) => ins.slice(0, k > 0 && isLeadSurrogate(ins.charCodeAt(k - 1)) ? k - 1 : k)
   let lo = 0, hi = ins.length

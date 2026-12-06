@@ -49,7 +49,7 @@ import VoiceRecorder from './VoiceRecorder.jsx'
 import { uploadBlob } from '../lib/blossom.js'
 import { composeVoiceMessage, voiceClipHash, voiceFilename, VOICE_TEXT_MAX } from '../lib/voiceMessage.js'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
-import { createMentionMap, insertMention, mentionedPubkeys, fitEdit } from '../../../assets/js/mention-search.js'
+import { createMentionMap, insertMention, mentionedPubkeys, fitEdit, wellFormed } from '../../../assets/js/mention-search.js'
 import ReportLink from './ReportLink.jsx'
 import GifPicker from './GifPicker.jsx'
 import { withGif } from '../lib/gif.js'
@@ -213,7 +213,8 @@ export default function MultiLegBoostForm({
   const [gif, setGif] = useState(null)
   const [gifOpen, setGifOpen] = useState(false)
   const gifButtonRef = useRef(null)
-  const expandedMessage = useMemo(() => withGif(mentionMapRef.current.expand(message), gif?.url), [message, gif])
+  // Through `wellFormed`: no half of an emoji ever reaches a payment or a note.
+  const expandedMessage = useMemo(() => wellFormed(withGif(mentionMapRef.current.expand(message), gif?.url)), [message, gif])
   const messageLimit = allowVoice && voiceClip ? VOICE_TEXT_MAX : MESSAGE_MAX_CHARS
   // What the link costs out of the limit: its own characters, and the line
   // break when there are words above it.

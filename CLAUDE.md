@@ -717,7 +717,17 @@ if missed:
   quote), so `?q=npub1…` or `primal.net/@reed` stays a working link and
   notifies nobody. A pick is measured on `map.trial(profile)` and
   registered with `map.label()` only when it fits. An edit past the limit
-  is cut to fit with a line saying so (`fitEdit`), never dropped silently.
+  is cut to fit with a line saying so (`fitEdit`), never dropped silently,
+  and a deletion that would GROW the text past it (deleting the letter
+  that kept `@reedx` from being a mention) is refused. Each rule is one
+  regex whose first alternative is a whole link, so a mention glued to a
+  link (`@reedhttps://…`) is none either. A pasted npub may also follow
+  `, ; !` or a dash (`NPUB_LEAD`). The forms pass the expanded message
+  through `wellFormed` (no half emoji reaches a payment or a note), and the
+  Podcast Boosts and donation notes tag only people their cut text still
+  names. The bots' `nostrify_mentions` must follow the same link and lead
+  rule, or the show note stops matching theirs (asked of LB-back,
+  2026-12-06).
 - **`p` tags only on a note the booster signs.** `buildEpisodeBoostShareTemplate`
   and the external builders take `mentionPubkeys` (default empty); the forms
   pass it on the donor route alone. The show note `/api/sign-boost` signs

@@ -11,7 +11,7 @@
  * the podcasters' tooling (Helipad, etc.) parses our boosts like any other.
  */
 
-import { sliceOutsideMentions, sliceKeepingLinks } from '../../../assets/js/mention-search.js'
+import { sliceOutsideMentions, sliceKeepingLinks, mentionedPubkeys, wellFormed } from '../../../assets/js/mention-search.js'
 import { splitGif } from './gif.js'
 
 const TLV_BOOSTAGRAM = 7629169  // Podcasting 2.0 TLV record for the boostagram JSON
@@ -139,8 +139,8 @@ export function buildBoostagram({
   const msg = (message || '').trim()
   // ⚠️ The words yield to the trailing links (a GIF, the show form's voice
   // clip): a guest's Helipad gets the clip whatever the words cost.
-  if (msg) b.message = sliceKeepingLinks(msg, MAX_MESSAGE_CHARS)
-  if (senderName) b.sender_name = senderName
+  if (msg) b.message = wellFormed(sliceKeepingLinks(msg, MAX_MESSAGE_CHARS))
+  if (senderName) b.sender_name = wellFormed(senderName)
   if (senderPubkey) b.sender_id = senderPubkey
   if (showTitle) b.podcast = showTitle
   if (episodeTitle) b.episode = episodeTitle
@@ -228,7 +228,8 @@ export function buildExternalNoteTemplate({
   // from the donor, and a "From" line on it would be the author naming
   // themselves in the third person.
   if (from) lines.push(`👤 From ${from}`)
-  if (msg) lines.push(`💬 "${sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)}"`)
+  const said = sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)
+  if (msg) lines.push(`💬 "${said}"`)
   if (gifUrl) lines.push(gifUrl)
   lines.push('')
   lines.push(`🎙️ ${showEp}`)
@@ -249,7 +250,7 @@ export function buildExternalNoteTemplate({
   if (podcastGuid) { tags.push(['i', `podcast:guid:${podcastGuid}`]); tags.push(['k', 'podcast:guid']) }
   if (itemGuid) { tags.push(['i', `podcast:item:guid:${itemGuid}`]); tags.push(['k', 'podcast:item:guid']) }
   tags.push(['amount', String(Math.round(sats * 1000))])
-  for (const t of mentionTags(mentionPubkeys)) tags.push(t)
+  for (const t of mentionTags(mentionPubkeys, said)) tags.push(t)
 
   return { kind: 1, created_at: Math.floor(Date.now() / 1000), content: lines.join('\n'), tags }
 }
@@ -265,11 +266,14 @@ export function buildExternalNoteTemplate({
  * default is empty so the oracle's test, fed by these builders, sees the
  * shape it validates. (OnlyBoosts' rule, ported with their mentions.)
  */
-function mentionTags(pubkeys) {
+function mentionTags(pubkeys, said) {
+  // Only people the note's own text still mentions after its cut: a mention
+  // the 200 dropped earns no tag (the Coordinator's review, 2026-12-06).
+  const inText = mentionedPubkeys(said)
   const out = []
   for (const pk of Array.isArray(pubkeys) ? pubkeys : []) {
     const hex = String(pk || '').toLowerCase()
-    if (/^[0-9a-f]{64}$/.test(hex) && !out.some((t) => t[1] === hex)) out.push(['p', hex])
+    if (/^[0-9a-f]{64}$/.test(hex) && inText.includes(hex) && !out.some((t) => t[1] === hex)) out.push(['p', hex])
   }
   return out
 }
@@ -319,7 +323,8 @@ export function buildDonationNoteTemplate({ paidSats, message, senderName, menti
   // claim. Only the bot path passes a name; a donor-signed note is already
   // from the donor.
   if (from) lines.push(`👤 From ${from}`)
-  if (msg) lines.push(`💬 "${sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)}"`)
+  const said = sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)
+  if (msg) lines.push(`💬 "${said}"`)
   if (gifUrl) lines.push(gifUrl)
   lines.push('')
   lines.push(DONATION_URL)
@@ -334,7 +339,7 @@ export function buildDonationNoteTemplate({ paidSats, message, senderName, menti
     ['client', 'localbitcoiners.com'],
     ['r', DONATION_URL],
   ]
-  for (const t of mentionTags(mentionPubkeys)) tags.push(t)   // donor route only; see mentionTags
+  for (const t of mentionTags(mentionPubkeys, said)) tags.push(t)   // donor route only; see mentionTags
 
   return { kind: 1, created_at: Math.floor(Date.now() / 1000), content: lines.join('\n'), tags }
 }

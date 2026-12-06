@@ -55,7 +55,7 @@ import LoginButton from './LoginButton.jsx'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
 import GifPicker from './GifPicker.jsx'
 import { withGif } from '../lib/gif.js'
-import { createMentionMap, insertMention, mentionedPubkeys, fitEdit } from '../../../assets/js/mention-search.js'
+import { createMentionMap, insertMention, mentionedPubkeys, fitEdit, wellFormed } from '../../../assets/js/mention-search.js'
 import ReportLink from './ReportLink.jsx'
 
 // ⚠️ WHAT A BOOST IS "FROM" WHEN NOBODY TYPED ANYTHING. It fills the
@@ -343,7 +343,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   const [gif, setGif] = useState(null)
   const [gifOpen, setGifOpen] = useState(false)
   const gifButtonRef = useRef(null)
-  const expandedMessage = useMemo(() => withGif(mentionMapRef.current.expand(message), gif?.url), [message, gif])
+  // Through `wellFormed`: no half of an emoji ever reaches a payment or a note.
+  const expandedMessage = useMemo(() => wellFormed(withGif(mentionMapRef.current.expand(message), gif?.url)), [message, gif])
   // What the link costs out of the cap: its own characters, and the line
   // break when there are words above it.
   const gifChars = gif ? expandedMessage.length - withGif(mentionMapRef.current.expand(message), '').length : 0
@@ -358,7 +359,11 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
    * publishes (and a re-pay) while the payment had carried the message
    * without it. `sentRef` is the message and its mentions as the payment
    * sent them, and every read after the press takes it; `paying` locks the
-   * field, the GIF button and the GIF's removal until the press ends.
+   * field, the GIF button and the GIF's removal until the press ends, and
+   * Anon, the From name and the no-note box with them (the second review):
+   * changed during the pre-sign prompt, they made the published note say
+   * something other than the payment had (a donor-signed note after Anon, a
+   * bot note naming someone the TLV did not).
    */
   const [paying, setPaying] = useState(false)
   const sentRef = useRef(null)
@@ -1227,13 +1232,13 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                 <div>
                   <label className="block text-xs text-[var(--muted,#6b5a3e)] mb-1.5">Boost as</label>
                   <div className="flex gap-2 text-xs">
-                    <button onClick={() => setAnonymous(false)} aria-pressed={!anonymous}
-                      className={`flex-1 flex items-center justify-center gap-1.5 py-3 px-3 rounded-md border transition-colors ${!anonymous ? 'bg-[var(--brand-tint,rgba(247,147,26,0.14))] border-[var(--brand,#f7931a)] text-[var(--brand-dd,#a85500)] font-semibold' : 'bg-[var(--modal-field,#fffdf7)] border-[var(--modal-line,#d4c4a0)] text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)]'}`}>
+                    <button onClick={() => setAnonymous(false)} aria-pressed={!anonymous} disabled={paying}
+                      className={`disabled:opacity-60 disabled:cursor-not-allowed flex-1 flex items-center justify-center gap-1.5 py-3 px-3 rounded-md border transition-colors ${!anonymous ? 'bg-[var(--brand-tint,rgba(247,147,26,0.14))] border-[var(--brand,#f7931a)] text-[var(--brand-dd,#a85500)] font-semibold' : 'bg-[var(--modal-field,#fffdf7)] border-[var(--modal-line,#d4c4a0)] text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)]'}`}>
                       {profile?.image && isSafeUrl(profile.image) && <img src={profile.image} alt="" className="w-4 h-4 rounded-full object-cover" onError={(e) => { e.target.style.display = 'none' }} />}
                       <span className="truncate max-w-[140px]">{profile?.displayName || profile?.name || 'Your npub'}</span>
                     </button>
-                    <button onClick={() => setAnonymous(true)} aria-pressed={anonymous}
-                      className={`flex-1 py-3 px-3 rounded-md border transition-colors ${anonymous ? 'bg-[var(--brand-tint,rgba(247,147,26,0.14))] border-[var(--brand,#f7931a)] text-[var(--brand-dd,#a85500)] font-semibold' : 'bg-[var(--modal-field,#fffdf7)] border-[var(--modal-line,#d4c4a0)] text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)]'}`}>Anon</button>
+                    <button onClick={() => setAnonymous(true)} aria-pressed={anonymous} disabled={paying}
+                      className={`disabled:opacity-60 disabled:cursor-not-allowed flex-1 py-3 px-3 rounded-md border transition-colors ${anonymous ? 'bg-[var(--brand-tint,rgba(247,147,26,0.14))] border-[var(--brand,#f7931a)] text-[var(--brand-dd,#a85500)] font-semibold' : 'bg-[var(--modal-field,#fffdf7)] border-[var(--modal-line,#d4c4a0)] text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)]'}`}>Anon</button>
                   </div>
                 </div>
                 )}
@@ -1276,6 +1281,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                       type="text"
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value.slice(0, MAX_SENDER_NAME_CHARS))}
+                      readOnly={paying}
                       maxLength={MAX_SENDER_NAME_CHARS}
                       autoComplete="off"
                       autoCorrect="off"
@@ -1353,6 +1359,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                   <input
                     type="checkbox"
                     checked={noNote}
+                    disabled={paying}
                     onChange={(e) => setNoNote(e.target.checked)}
                     className="mt-0.5 w-3.5 h-3.5 shrink-0 accent-[var(--brand,#f7931a)]" />
                   <span className="min-w-0">

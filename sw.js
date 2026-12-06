@@ -304,7 +304,10 @@
 // report scrubber, links and mentions, the keysend cut keeping the clip, the
 // at-rest login secret. A preview push gets a new number so a phone sees it;
 // lb-v112 was served by preview.localbitcoiners.com and is not reused.
-const VERSION = 'lb-v113';
+// lb-v114 (2026-12-06): the second review: no split emoji anywhere
+// (wellFormed), a mention glued to a link is none, a deletion that grows
+// the text is measured, the boost's identity controls lock during the press.
+const VERSION = 'lb-v114';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

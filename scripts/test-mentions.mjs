@@ -32,7 +32,7 @@ import { dirname, join } from 'node:path'
 import {
   npubEncode, pubkeyFromNpub, mentionQueryAt, insertMention, mentionLabel, createMentionMap,
   normaliseNpubs, mentionedPubkeys, rankSearchEvents, formatFollowers, matchesSpacedQuery, SEARCH_LIMIT,
-  sliceOutsideMentions, sliceKeepingLinks, fitEdit,
+  sliceOutsideMentions, sliceKeepingLinks, fitEdit, wellFormed,
 } from '../assets/js/mention-search.js'
 import { nip19 } from '../functions/_shared/nostr-sign.js'
 import {
@@ -417,6 +417,67 @@ ok('measured on the expansion: a label counts as its 69-character URI', () => {
   assert.equal(out.text, '@reed he')
 })
 
+console.log('\nthe second review (2026-12-06):')
+ok('a mention glued to a link is not one, and gets no tag', () => {
+  const m = createMentionMap()
+  m.label({ pubkey: A_HEX, name: 'reed' })
+  assert.equal(m.expand('@reedhttps://x.com/a'), '@reedhttps://x.com/a')
+  assert.equal(m.expand('@reed https://x.com/a'), `${URI_A} https://x.com/a`)
+  assert.deepEqual(mentionedPubkeys(m.expand('@reedhttps://x.com/a')), [])
+  assert.equal(normaliseNpubs(`${A_NPUB}https://x.com`), `${A_NPUB}https://x.com`)
+  // A link in capitals is a link too.
+  assert.equal(normaliseNpubs(`HTTPS://nostr.band/?q=${A_NPUB}`), `HTTPS://nostr.band/?q=${A_NPUB}`)
+})
+ok('a pasted npub after a comma, a semicolon, ! or a dash is a mention; after . / = # ? & : @ it is not', () => {
+  for (const lead of [',', ';', '!', '—', '–']) assert.equal(normaliseNpubs(`hi${lead}${A_NPUB}`), `hi${lead}${URI_A}`, lead)
+  for (const lead of ['.', '/', '=', '#', '?', '&', ':', '@']) assert.equal(normaliseNpubs(`hi${lead}${A_NPUB}`), `hi${lead}${A_NPUB}`, lead)
+})
+ok('typing an emoji before an emoji never splits the pair they share', () => {
+  const len = (t) => t.length
+  const prev = `${'x'.repeat(198)}😀`             // 200 units
+  const next = `${'x'.repeat(198)}🙀😀`           // 🙀 typed before 😀
+  const out = fitEdit(prev, next, 200, len)
+  assert.ok(out === null || out.text === wellFormed(out.text), JSON.stringify(out))
+  const room = fitEdit(`${'x'.repeat(196)}😀`, `${'x'.repeat(196)}🙀😀`, 200, len)
+  assert.equal(room.text, `${'x'.repeat(196)}🙀😀`)
+})
+ok('a deletion that turns text into a mention is measured; one that only shortens is always taken', () => {
+  const m = createMentionMap()
+  m.label({ pubkey: A_HEX, name: 'reed' })
+  const measure = (t) => m.expand(t).length
+  const prev = `${'p'.repeat(180)} @reedx`         // not a mention: 187 measured
+  assert.equal(measure(prev), 187)
+  assert.equal(fitEdit(prev, prev.slice(0, -1), 200, measure), null, 'the deletion would grow it to 250')
+  assert.equal(fitEdit(prev, prev.slice(0, -1), 300, measure).text, prev.slice(0, -1))
+  const over = 'o'.repeat(250)
+  assert.equal(fitEdit(over, over.slice(0, -1), 200, measure).text, over.slice(0, -1))
+})
+ok('wellFormed mends half a pair and leaves whole ones', () => {
+  assert.equal(wellFormed('a\ud83db'), 'a�b')
+  assert.equal(wellFormed('a\ude00'), 'a�')
+  assert.equal(wellFormed('ok 😀'), 'ok 😀')
+  const b = buildBoostagram({ legMsats: 1, totalMsats: 1, message: 'hi \ud83d', senderName: 'Ree\ud83d' })
+  assert.equal(b.message, 'hi �')
+  assert.equal(b.sender_name, 'Ree�')
+})
+ok('a Podcast Boosts note tags only the people its cut text still mentions', () => {
+  const msg = `${'m'.repeat(180)} ${URI_A}`
+  const t = buildExternalNoteTemplate({ paidSats: 100, legsPaid: 1, legsTotal: 1, message: msg, mentionPubkeys: [A_HEX] })
+  assert.equal(t.content.includes(URI_A), false)
+  assert.equal(t.tags.some((x) => x[0] === 'p'), false)
+  const kept = buildExternalNoteTemplate({ paidSats: 100, legsPaid: 1, legsTotal: 1, message: `hi ${URI_A}`, mentionPubkeys: [A_HEX, B_HEX] })
+  assert.deepEqual(kept.tags.filter((x) => x[0] === 'p'), [['p', A_HEX]], 'a pubkey the text never names gets no tag')
+})
+ok('Anon, the From name and the no-note box are locked while the press runs', () => {
+  const ext = read('login-widget/src/components/ExternalBoostModal.jsx')
+  assert.equal((ext.match(/aria-pressed=\{!?anonymous\} disabled=\{paying\}/g) || []).length, 2)
+  assert.ok(ext.includes('readOnly={paying}\n                      maxLength={MAX_SENDER_NAME_CHARS}'))
+  assert.ok(ext.includes('checked={noNote}\n                    disabled={paying}'))
+  for (const f of ['MultiLegBoostForm.jsx', 'ExternalBoostModal.jsx']) {
+    assert.ok(read(`login-widget/src/components/${f}`).includes('wellFormed(withGif(mentionMapRef.current.expand(message), gif?.url))'), f)
+  }
+})
+
 console.log('\nthe show’s boost notes (the show and episode form):')
 ok('the show note the site signs carries the expanded mention and NO `p` tag, and the oracle signs it', () => {
   const m = createMentionMap()
@@ -475,7 +536,9 @@ ok('by default a boost note carries no `p` tag, so the oracle still signs it', (
   assert.ok(t.content.includes(`💬 "thanks ${URI_A}"`))
 })
 ok('asked to, it tags each mentioned pubkey once, lowercased, dropping junk', () => {
-  const t = buildExternalNoteTemplate({ ...boostArgs, mentionPubkeys: [A_HEX.toUpperCase(), A_HEX, B_HEX, 'junk', null] })
+  // Both named in the text: since the second review a pubkey the text does
+  // not mention gets no tag.
+  const t = buildExternalNoteTemplate({ ...boostArgs, message: `thanks ${URI_A} and nostr:${B_NPUB}`, mentionPubkeys: [A_HEX.toUpperCase(), A_HEX, B_HEX, 'junk', null] })
   assert.deepEqual(t.tags.filter((x) => x[0] === 'p'), [['p', A_HEX], ['p', B_HEX]])
 })
 ok('⚠️ and THAT note the oracle refuses: the bot route must never pass the list', () => {
@@ -486,7 +549,8 @@ ok('the donation note behaves the same on both counts', () => {
   const plain = buildDonationNoteTemplate({ paidSats: 2100, message: `ty ${URI_A}` })
   assert.equal(plain.tags.filter((x) => x[0] === 'p').length, 0)
   validateDonationTemplate(plain)
-  const tagged = buildDonationNoteTemplate({ paidSats: 2100, message: 'ty', mentionPubkeys: [B_HEX] })
+  const tagged = buildDonationNoteTemplate({ paidSats: 2100, message: `ty nostr:${B_NPUB}`, mentionPubkeys: [B_HEX] })
+  assert.equal(buildDonationNoteTemplate({ paidSats: 2100, message: 'ty', mentionPubkeys: [B_HEX] }).tags.some((x) => x[0] === 'p'), false, 'not named, not tagged')
   assert.deepEqual(tagged.tags.filter((x) => x[0] === 'p'), [['p', B_HEX]])
   assert.throws(() => validateDonationTemplate(tagged), /unsupported tag/)
 })
@@ -503,7 +567,7 @@ ok('the show and episode form reads the EXPANDED message everywhere, and never t
   assert.equal((form.match(/message: trimmedMessage,/g) || []).length, 4, 'the presign, the donor note, the show note and the queue')
   // Since the GIF picker (2026-12-06) the same memo appends the picked GIF's
   // line after the expansion (scripts/test-gif.mjs holds that half).
-  assert.ok(form.includes('const expandedMessage = useMemo(() => withGif(mentionMapRef.current.expand(message), gif?.url), [message, gif])'))
+  assert.ok(form.includes('const expandedMessage = useMemo(() => wellFormed(withGif(mentionMapRef.current.expand(message), gif?.url)), [message, gif])'))
 })
 ok('mentions are expanded BEFORE the voice clip is composed', () => {
   const at = form.indexOf('let trimmedMessage = expandedMessage.trim()')
@@ -553,7 +617,7 @@ ok('the Podcast Boosts form reads the expansion everywhere and tags on the donor
   assert.ok(presign.includes("if (noteRoute !== 'donor') return") && presign.includes('mentionPubkeys: sentMentions(),'))
   // And locked while the press runs: the field, the GIF button, its removal.
   assert.ok(ext.includes('onChange={onMessageChange} readOnly={paying}'))
-  assert.equal((ext.match(/disabled=\{paying\}/g) || []).length, 2)
+  assert.equal((ext.match(/disabled=\{paying\}/g) || []).length, 5, 'the GIF button and its removal, both Boost-as buttons, the no-note box')
 })
 ok('the oracle’s allowlists still refuse `p` on every family', () => {
   const oracle = read('functions/api/sign-boost.js')
@@ -579,7 +643,7 @@ ok('a spaced query goes to Primal spaceless and wider, and is narrowed here', ()
 ok('the shared module is imported from the one file and imports nothing', () => {
   for (const src of [component, form, ext]) assert.ok(src.includes("from '../../../assets/js/mention-search.js'"))
   for (const f of ['boostagram.js', 'externalBoostagram.js', 'voiceMessage.js']) {
-    assert.match(read(`login-widget/src/lib/${f}`), /import \{ sliceOutsideMentions(, sliceKeepingLinks)? \} from '\.\.\/\.\.\/\.\.\/assets\/js\/mention-search\.js'/, f)
+    assert.match(read(`login-widget/src/lib/${f}`), /import \{ sliceOutsideMentions(, [A-Za-z, ]+)? \} from '\.\.\/\.\.\/\.\.\/assets\/js\/mention-search\.js'/, f)
   }
   assert.equal(/^\s*import\s/m.test(shared), false, 'mention-search.js imports nothing')
   assert.equal(shared.includes('emoticonAt'), false, 'the smiley swap was not asked for here')

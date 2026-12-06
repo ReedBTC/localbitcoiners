@@ -344,7 +344,7 @@ ok('the grid’s class is in the React className, not left to the module', () =>
 })
 ok('both forms put the GIF in the one message, measure it, and decline what does not fit', () => {
   for (const [name, src] of [['MultiLegBoostForm', form], ['ExternalBoostModal', ext]]) {
-    assert.ok(src.includes('const expandedMessage = useMemo(() => withGif(mentionMapRef.current.expand(message), gif?.url), [message, gif])'), name)
+    assert.ok(src.includes('const expandedMessage = useMemo(() => wellFormed(withGif(mentionMapRef.current.expand(message), gif?.url)), [message, gif])'), name)
     assert.ok(src.includes('No room for that GIF: its link takes'), name)
     assert.ok(src.includes("import { withGif } from '../lib/gif.js'"), name)
     assert.equal(src.includes('gifImetaTag'), false, name)
