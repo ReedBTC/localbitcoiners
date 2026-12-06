@@ -396,13 +396,49 @@ def _keysend_feed_meta(boostagram):
                      or boostagram.get("podcastGuid")),
     }
 
-# Match @npub1.../npub1.../@nevent1.../nevent1.../@naddr1.../naddr1... and
-# rewrite to the canonical nostr: URI so Nostr clients render as mentions.
+# A booster's bare npub1... / nevent1... / naddr1... (with or without a
+# leading @) becomes the canonical nostr: URI so Nostr clients render it.
 # Bech32 charset is 0-9 + a-z minus b, i, o (1 is the separator).
-# Lookbehinds: skip entities already prefixed with nostr:, and skip matches
-# glued to a preceding word char (e.g. the "npub" inside a longer word).
-NOSTR_MENTION_RE = re.compile(
-    r'(?<!nostr:)(?<!\w)@?(n(?:pub|event|addr)1[02-9ac-hj-np-z]+)'
+#
+# Two rules, both learned from the site's side of this (the Coordinator's
+# review of LB-web's voice-boosts branch, 2026-12-06):
+#
+#   NOTHING INSIDE A LINK IS REWRITTEN. `https://nostr.band/?q=npub1...` used
+#   to come out `?q=nostr:npub1...` and `https://njump.me/nevent1...` as
+#   `.../nostr:nevent1...`: the booster's link broken, in our own note. Both
+#   patterns below take a whole http(s) link as their FIRST alternative and
+#   hand it back as typed. A link glued to the text before it is still a link
+#   from its `h`.
+#
+#   THE NPUB RULE IS THE SITE'S, CHARACTER FOR CHARACTER. The site-signed show
+#   note and this one must read alike (see "The login/boost widget" in
+#   CLAUDE.md), and the site's `normaliseNpubs` (assets/js/mention-search.js,
+#   `LOOSE_NPUB_RE` / `NPUB_LEAD`) is the other copy: the npub stands at the
+#   start or after whitespace, ( [ { " ' “ ‘ , ; ! or an em or en dash (never
+#   . / = # ? & : @, so `nostr.band/?q=npub1...` and `reed@npub1...` stay as
+#   typed); it is matched in any case and emitted as typed, the @ dropped; it
+#   is not followed by a letter, digit or underscore; and it decodes,
+#   lowercased, to a 32-byte key, so a string that merely begins npub1 is not
+#   a mention. Change one side and change the other; test_mentions.py pins
+#   this side.
+#
+# nevent / naddr keep the older, looser rule outside links (not already
+# nostr:-prefixed, not glued to a preceding word character). The site does not
+# rewrite those at all.
+#
+# JavaScript's \s, spelled out: Python's differs at U+FEFF and \x1c-\x1f, and
+# where a link ends decides what is inside it.
+_JS_SPACE = (r'\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a'
+             r'\u2028\u2029\u202f\u205f\u3000\ufeff')
+_LINK_SRC = rf'[Hh][Tt][Tt][Pp][Ss]?://[^{_JS_SPACE}]+'
+NPUB_MENTION_RE = re.compile(
+    rf'({_LINK_SRC})'
+    rf'|(^|[{_JS_SPACE}(\[{{"\'\u201c\u2018,;!\u2014\u2013])@?(npub1[02-9ac-hj-np-z]+)(?!\w)',
+    re.IGNORECASE,
+)
+EVENT_MENTION_RE = re.compile(
+    rf'({_LINK_SRC})'
+    r'|(?<!nostr:)(?<!\w)@?(n(?:event|addr)1[02-9ac-hj-np-z]+)'
 )
 
 # Some upstream clients (notably some Nostr-driven Fountain wrappers) construct
@@ -414,10 +450,20 @@ NOSTR_MENTION_RE = re.compile(
 # clients) instead of the bogus literal text or a missing 💬 line.
 NO_COMMENT_PLACEHOLDER = "*no comment with boost*"
 
+def _npub_mention(m):
+    link, lead, npub = m.groups()
+    if link or npub_to_hex(npub.lower()) is None:
+        return m.group(0)
+    return f'{lead}nostr:{npub}'
+
+def _event_mention(m):
+    link, entity = m.groups()
+    return link if link else f'nostr:{entity}'
+
 def nostrify_mentions(text):
     if not text:
         return text
-    return NOSTR_MENTION_RE.sub(r'nostr:\1', text)
+    return EVENT_MENTION_RE.sub(_event_mention, NPUB_MENTION_RE.sub(_npub_mention, text))
 
 # Fountain (since ~May 2026) appends a machine-generated trailer to the stored
 # comment text of every boost: the episode permalink followed by a nostr: quote
