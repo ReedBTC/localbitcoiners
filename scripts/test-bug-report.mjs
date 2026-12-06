@@ -211,6 +211,15 @@ check('the Coordinator\'s second re-check (LB, 2026-12-06): a labelled phrase wh
   assert.equal(bl.scrubForReport('pwd: 0000'), 'pwd: [redacted]')
   assert.equal(bl.scrubForReport('{"secrets":{"a":"x}yLEAKY"}} after'), '{"secrets":[redacted]} after')
   assert.equal(bl.scrubForReport('token:\npassword: hunter2'), 'token:\npassword: [redacted]')
+  // The third re-check: a value on the next line that only looks like a label
+  // is still the value, and a phrase numbered one word per line is a phrase.
+  assert.equal(bl.scrubForReport('token:\n  dGVzdHRva2VuMTIz=='), 'token:\n  [redacted]')
+  assert.equal(bl.scrubForReport('secret:\n  abc:def'), 'secret:\n  [redacted]')
+  for (const t of [words.split(' ').map((w, i) => `${i + 1} ${w}`).join('\n'), words.split(' ').map((w, i) => `${i + 1}\t${w}`).join('\r\n')]) {
+    assert.ok(!/abandon|ability|accident/.test(bl.scrubForReport(t)), t)
+  }
+  const steps = 'step 1 failed relay 2 timeout then 3 retry while 4 waiting for 5 network and 6 later then 7 again'
+  assert.equal(bl.scrubForReport(steps), steps, 'bare counts mid-line are not numbering')
   assert.equal(bl.scrubForReport('tokens: 5, maxTokens: 300, hasSecret: false'), 'tokens: 5, maxTokens: 300, hasSecret: false')
 })
 

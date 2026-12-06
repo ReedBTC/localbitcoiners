@@ -111,11 +111,11 @@ export function reportButton(message, where = '') {
  * rather than failing the whole text. */
 /* Between the words of a recovery phrase: spaces, commas or quotes, and
    (the Coordinator's review, 2026-12-06) a + or - joining them, or the
-   numbering a phrase is often written with ("1. abandon 2) ability").
-   Numbering counts only with its stop or bracket and after a separator, so
-   a log line with bare counts between its words ("relay 2 timeout then 3
-   retry") is not a phrase. */
-const WORD_SEP = `[\\s,"'+-]+(?:\\d{1,2}[.):][\\s,"'+-]*)?`
+   numbering a phrase is often written with ("1. abandon 2) ability", or a
+   bare number starting each line). Mid-line, numbering counts only with its
+   stop or bracket, so a log line with bare counts between its words ("relay
+   2 timeout then 3 retry") is not a phrase. */
+const WORD_SEP = `(?:[\\s,"'+-]+(?:\\d{1,2}[.):][\\s,"'+-]*)?|[ \\t\\r,"'+-]*\\n\\s*\\d{1,2}[.):]?[ \\t,"'+-]+)`
 // A run that starts right after "/" or "-" is a URL path or the middle of a
 // slug, not a phrase (`/episodes/why-local-bitcoin-meetups-matter-…`).
 const WORD_START = `(?<![\\/\\w-])`
@@ -203,7 +203,9 @@ function scrubLabelled(text) {
       (bare && PLAIN_VALUE.test(bare) && !parts.some((p) => PASSWORD_PARTS.has(p))) ||
       // An empty value at the end of its line: what follows the line break
       // is the next label, not this one's value (`token:\npassword: x`).
-      (bare && sep.includes('\n') && /^[\w-]+[:=]/.test(bare))
+      // A label's separator is followed by a space or the line's end; a
+      // value's (base64 padding, `abc:def`) is not.
+      (bare && sep.includes('\n') && /^[\w-]+[:=](?=\s|$)/.test(bare))
     if (skip) { re.lastIndex = m.index + label.length; continue }
     let end = m.index + whole.length
     let value

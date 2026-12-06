@@ -156,8 +156,9 @@ Send. Things that fail silently if missed:
   percent-encoded), signer links, `nsec`/`ncryptsec`, invoices, LNURLs, a
   Blossom `Nostr …` authorisation, a `Bearer` or `Basic` credential, any run
   of 64+ hex, recovery-phrase word lists (lower case, Title Case or
-  capitals, one case per run; joined by spaces, commas, + or -, or numbered
-  "1." / "1)"; never a run right after "/" or "-", a URL path), labelled
+  capitals, one case per run; joined by spaces, commas, + or -, numbered
+  "1." / "1)", or a bare number starting each line; never a run right after
+  "/" or "-", a URL path), labelled
   secrets (`scrubLabelled`: a name with a secret word as one of its parts,
   `clientSecret`, `access_token`, `nwcSecret`, `x-api-key`, `preimage`;
   a `key` only beside a private word and never in a `pub…` name; quoted,
