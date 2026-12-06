@@ -260,6 +260,7 @@ export function submitBoost({
       pushToast({
         kind: 'error',
         message: 'Couldn\'t deliver your boost. Check that your wallet is connected and has a balance.',
+        where: 'Boost',
       })
     }
 

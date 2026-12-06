@@ -14,6 +14,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { startVoiceRecording, encodeVoiceFile, friendlyMicError, voiceRecordingSupported } from '../lib/voiceRecorder.js'
 import { VOICE_MAX_SECONDS, formatClock } from '../lib/voiceMessage.js'
+import ReportLink from './ReportLink.jsx'
 
 const LIVE_BARS = 48
 // The countdown turns amber for the last half minute.
@@ -336,7 +337,7 @@ export default function VoiceRecorder({ clip, onChange, filename, disabled = fal
         </p>
       )}
 
-      {error && <p className="mt-1.5 text-xs text-[var(--danger,#b3261e)]">{error}</p>}
+      {error && <p className="mt-1.5 text-xs text-[var(--danger,#b3261e)]">{error}<ReportLink message={error} where="Voice message" /></p>}
     </div>
   )
 }

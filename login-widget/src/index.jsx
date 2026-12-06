@@ -296,7 +296,7 @@ function handleWalletGateFailure(retryAction) {
     const msg = status.rememberedKind === 'nwc'
       ? 'Couldn\'t unlock your saved wallet connection — tap Boost to try again.'
       : 'Your wallet extension didn\'t respond — check that it\'s unlocked, then tap Boost to try again.'
-    try { pushToast({ kind: 'error', message: msg }) } catch {}
+    try { pushToast({ kind: 'error', message: msg, where: 'Boost: wallet' }) } catch {}
     return
   }
   setPendingAction(retryAction)
@@ -653,7 +653,7 @@ function MeetupModalHost() {
 
 // ── Bug-report modal host ────────────────────────────────────────────────
 const bugReportListeners = new Set()
-let bugReportState = null   // {} when open, null when closed
+let bugReportState = null   // {} or { message, where } when open, null when closed
 function setBugReportState(v) {
   bugReportState = v || null
   for (const fn of bugReportListeners) {
@@ -672,10 +672,18 @@ function BugReportHost() {
   }, [])
   if (!state) return null
   return createPortal(
-    <div className="lb-w"><BugReportModal user={realUser} onClose={() => setBugReportState(null)} /></div>,
+    <div className="lb-w"><BugReportModal user={realUser} context={state.message ? state : null} onClose={() => setBugReportState(null)} /></div>,
     document.body,
   )
 }
+/* A "Report this" link inside the widget (components/ReportLink.jsx) asks
+   for the form by event, so no component imports this file. */
+try {
+  window.addEventListener('lb:bug-report', (e) => {
+    const d = e?.detail || {}
+    setBugReportState(d.message ? { message: String(d.message), where: String(d.where || '') } : {})
+  })
+} catch {}
 
 // ── Identity slot host ───────────────────────────────────────────────────
 // Mounted into #lb-identity-slot. Reads user state + NWC state and
@@ -1174,7 +1182,7 @@ const api = {
       const msg = status.rememberedKind === 'nwc'
         ? 'Couldn\'t unlock your saved wallet connection. Press Boost to try again.'
         : 'Your wallet extension didn\'t respond. Check that it\'s unlocked, then press Boost again.'
-      try { pushToast({ kind: 'error', message: msg }) } catch {}
+      try { pushToast({ kind: 'error', message: msg, where: 'Boost: wallet' }) } catch {}
       return false
     }
     api.openWalletConnect()
@@ -1232,9 +1240,12 @@ const api = {
    * can't log in (e.g. the bug IS the login) still needs to report it.
    * The modal signs with the user's key if logged in (attributed), else
    * with a throwaway key (anonymous) + an optional npub for follow-up.
+   * `ctx` ({ message, where }) is the error a "Report this" link beside it
+   * passes (assets/js/bug-link.js, ported from OnlyBoosts 2026-12-06); the
+   * More menu's link passes none.
    */
-  openBugReport() {
-    setBugReportState({})
+  openBugReport(ctx) {
+    setBugReportState(ctx && ctx.message ? { message: String(ctx.message), where: String(ctx.where || '') } : {})
   },
 
   /** Wallet status snapshot for consumers that want to render wallet

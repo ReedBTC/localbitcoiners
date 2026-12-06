@@ -56,3 +56,21 @@
   --danger: #b3261e;
   --scrim:  rgba(45, 32, 16, 0.62);
 }
+
+/* "Report this" beside an error the site did not expect (bug-link.js and
+   the widget's ReportLink.jsx, ported from OnlyBoosts 2026-12-06). LOW
+   PROFILE ON PURPOSE: the message's own colour and size, a little smaller
+   and dimmer, underlined, no chrome; it must never compete with the error or
+   the way out of it. A toast is not clickable, so the link alone takes the
+   pointer, and only while the toast is showing. No var() here, so a page
+   whose inline :root is missing a token still draws it. */
+.lb-report {
+  appearance: none; background: none; border: 0; padding: 0; margin: 0 0 0 0.35em;
+  font: inherit; font-size: 0.88em; font-weight: 500; line-height: inherit;
+  color: inherit; opacity: 0.72; cursor: pointer; white-space: nowrap;
+  text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px;
+  pointer-events: auto;
+}
+.lb-report:hover, .lb-report:focus-visible { opacity: 1; }
+.lb-report:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 2px; }
+.lb-toast:not(.show) .lb-report, .pcast-toast:not(.is-visible) .lb-report { pointer-events: none; visibility: hidden; }

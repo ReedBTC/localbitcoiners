@@ -39,11 +39,12 @@ The boost flow was ported back from the OnlyBoosts fork in 2026-08 (merge
 - **Every widget change ends the same way**: `cd login-widget && npm run build`
   (three vite targets, including the edge signer
   `functions/_shared/nostr-sign.js`), bump `VERSION` in `sw.js`, commit the
-  rebuilt bundle, then run the seven test scripts from the repo root:
+  rebuilt bundle, then run the eight test scripts from the repo root:
   `node scripts/test-sign-boost.mjs`, `test-boost-modal-render.mjs`,
   `test-keysend-upgrade.mjs`, `test-boostbox.mjs`, `test-payment-lookup.mjs`,
-  `test-voice-message.mjs`, `test-session-secret.mjs` (the last also checks
-  the built bundle, so it is red until it is rebuilt).
+  `test-voice-message.mjs`, `test-session-secret.mjs`, `test-bug-report.mjs`
+  (the last two also check the built bundle, so they are red until it is
+  rebuilt).
   They prove shapes, not rendering — after a structural change, open a modal
   in a browser.
 - **`assets/css/theme.css` and the widget's `var()` fallbacks are mirrors.**
@@ -121,6 +122,50 @@ Things that fail silently if missed:
   Awaiting WebCrypto inside the transaction can let it commit early (Safari
   is not promised to tolerate it). `test-session-secret.mjs` holds the codec,
   this ordering, the wiring and the boot path.
+
+## "Report this" beside an unexpected error (lb-session-report, 2026-12-06)
+
+Ported from OnlyBoosts (their 03b4b713, 6ac384da, 83b71887). An error the
+site did not expect carries a small, dimmed, underlined "Report this"
+(`.lb-report` in `theme.css`) that opens the More menu's bug form with the
+error, where it appeared, the site version and the recent site log filled
+in. The person reads and edits all of it; nothing is sent until they press
+Send. Things that fail silently if missed:
+
+- **`isReportable` in `assets/js/bug-link.js` is the one rule**: a list of
+  EXPECTED shapes (declined or cancelled, short of sats, an amount out of
+  range, no wallet yet, a blocked microphone, a typed key that does not
+  parse, and so on); anything else is reportable. A new expected outcome goes
+  in that list, never in a call site. A server's own reason text can make an
+  error read as expected ("rejected" in it is enough).
+- **⚠️ REPORTS ARE PUBLIC** (a note on `relay.mynostr.app`, an issue on the
+  public repository), so every captured string goes through `scrubForReport`:
+  wallet connection strings in every spelling (`nostrwalletconnect://`,
+  percent-encoded), signer links, `nsec`/`ncryptsec`, invoices, LNURLs, a
+  Blossom `Nostr …` authorisation, any run of 64+ hex, recovery-phrase word
+  lists, and labelled secrets (`clientSecret`, `privateKey`, `preimage`, …).
+  The bug watcher redacts nsec again; this is the first line. A new secret
+  shape goes there with a case in `test-bug-report.mjs`.
+- **Where it appears**: in the widget, the error lines of both boost forms
+  (`MultiLegBoostForm`, `ExternalBoostModal` and its note line), the voice
+  recorder, the login screen, the wallet-connect modal, the error toasts and
+  the crash screen (`ModalErrorBoundary`); widget links fire `lb:bug-report`.
+  On the pages, the boost card's action toast (`boost-actions.js`), the
+  Podcast Boosts toast, the feeds' "Couldn't load" placeholders and the
+  homepage rails' failures; page links are `[data-lb-bug-trigger]` buttons
+  with `data-bug-msg`, which `nav.js` passes to `LBLogin.openBugReport(ctx)`.
+- **The log and the version** come from `assets/js/bug-capture.js`, which
+  `nav.js` loads first as a module script: the site's own `[tag]` warnings
+  and errors and uncaught errors, scrubbed, thirty lines, in
+  `window.__lbLog`; the version is the service worker's, read off its cache
+  names into `window.__lbBuild`.
+- **An error report is signed by a single-use key**, with "Logged in as (not
+  signed): npub…" in the text, so no signer prompt lands right after
+  something broke. The More menu's report still signs with the member's key.
+- **The form sits at z 225/226**: above the login modal (210), the meetup
+  modals (200/201), the progress banner (220) and the sticky nav (100), below
+  the toasts (230). It is scroll-locked, and Escape closes it only while it
+  is untouched, caught in the capture phase so the screen under it stays.
 
 ## The homepage is rails, the feeds are pages (rails-homepage, lb-v95; headings and Top Episodes lb-v100)
 

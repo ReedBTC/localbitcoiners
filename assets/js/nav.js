@@ -4,6 +4,19 @@
    a top-of-page menu. */
 (function () {
   'use strict'
+  // The recent site log a bug report carries (bug-capture.js, ported from
+  // OnlyBoosts 2026-12-06), first, so it sees as much of the page's life as
+  // it can. A module script element rather than import(), which a browser
+  // too old for it would refuse as a syntax error and take this whole file
+  // down with it.
+  try {
+    if (!document.querySelector('script[src^="/assets/js/bug-capture.js"]')) {
+      var cap = document.createElement('script')
+      cap.type = 'module'
+      cap.src = '/assets/js/bug-capture.js'
+      document.head.appendChild(cap)
+    }
+  } catch (e) {}
   document.addEventListener('click', function (e) {
     var open = document.querySelectorAll('details.nav-more[open]')
     for (var i = 0; i < open.length; i++) {
@@ -84,8 +97,13 @@
     var t = e.target && e.target.closest && e.target.closest('[data-lb-bug-trigger]')
     if (!t) return
     e.preventDefault()
+    // A "Report this" link beside an error (bug-link.js) carries the error
+    // and where it appeared; the More menu's link carries nothing.
+    var ctx = t.hasAttribute('data-bug-msg')
+      ? { message: t.getAttribute('data-bug-msg') || '', where: t.getAttribute('data-bug-where') || '' }
+      : null
     ensureWidget().then(function () {
-      if (window.LBLogin && window.LBLogin.openBugReport) window.LBLogin.openBugReport()
+      if (window.LBLogin && window.LBLogin.openBugReport) window.LBLogin.openBugReport(ctx)
     }).catch(function (err) { console.error('[lb] bug-report widget load failed', err) })
   })
 
