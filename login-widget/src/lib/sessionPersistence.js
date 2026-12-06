@@ -300,8 +300,9 @@ export async function restoreSession(record) {
       // sessionStorage so the next loadSession in this tab has it without a
       // second IndexedDB round trip.
       // Could not look (IndexedDB or WebCrypto failing for now) is not "no
-      // copy": transient, so the copy survives to the next attempt.
-      try { clientSecret = await readSecret() } catch { return { kind: 'transient' } }
+      // copy": transient, so the copy survives to the next attempt, until
+      // it has failed every time for an hour (`giveUp`, secretAtRest.js).
+      try { clientSecret = await readSecret() } catch (e) { return { kind: e?.giveUp ? 'permanent' : 'transient' } }
       if (!isHex64(clientSecret)) return { kind: 'permanent' }
       try { sessionStorage.setItem(NIP46_SECRET_KEY, clientSecret) } catch {}
     }

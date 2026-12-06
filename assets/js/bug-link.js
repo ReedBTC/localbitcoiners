@@ -102,13 +102,55 @@ export function reportButton(message, where = '') {
  * one. A new secret shape the site handles goes here, with a case in
  * scripts/test-bug-report.mjs.
  *
- * ⚠️ THE TEXT IS PERCENT-DECODED FIRST, TWICE (the Coordinator's review,
- * 2026-12-06). A signer link inside another URL, or in a `[tag]` log line,
+ * ⚠️ THE TEXT IS PERCENT-DECODED FIRST, UNTIL IT STOPS CHANGING (the
+ * Coordinator's reviews, 2026-12-06; it was twice). A signer link inside another URL, or in a `[tag]` log line,
  * arrives as `bunker%3A%2F%2F…%26secret%3D…`, and the patterns below
  * matched only its hex: the `secret=` went out whole. Decoding first lets
  * every pattern see the plain form; twice covers a link encoded into a link.
  * Each run of `%XX` is decoded on its own, so a malformed one stays as it is
  * rather than failing the whole text. */
+/* Between the words of a recovery phrase: spaces, commas or quotes, and
+   (the Coordinator's review, 2026-12-06) a + or - joining them, or the
+   numbering a phrase is often written with ("1. abandon 2. ability"). */
+const WORD_SEP = `(?:[\\s,"'+-]+(?:\\d{1,2}[.):]?[\\s,"'+-]*)?|\\d{1,2}[.):]?[\\s,"'+-]*)`
+
+/* A labelled secret (the Coordinator's review, 2026-12-06: `access_token=`,
+   `"secretKey":"…"`, `nwcSecret=`, escaped JSON and `"hunter 2"` all went
+   out whole). The label is any name with a secret word among its parts,
+   however it is joined (`client_secret`, `clientSecret`, `nwcSecret`,
+   `x-api-key`); a `key` counts only beside a word that makes it private, and
+   no `pub…` name counts, so `pubkey`, `publicKey` and `keysend` stay. The
+   separator is whatever a log line, a query string or JSON (escaped or not)
+   puts there, and the value runs to its closing quote when it is quoted (to
+   the end of the line when that quote never comes), else to the next space,
+   comma, brace, quote, backslash or `&`. A label that is not a secret is
+   stepped over, never its value, so a secret inside it (`url=…?token=…`) is
+   still found. */
+const SECRET_PART = /secret|token|passw(?:or)?d|passphrase|preimage|mnemonic|privkey|nsec|credential/
+const KEY_QUALIFIER = new Set(['private', 'priv', 'secret', 'api', 'nwc', 'client', 'signing', 'sk', 'access', 'auth', 'session', 'wallet', 'master', 'encryption', 'shared', 'conversation'])
+function isSecretLabel(label) {
+  const parts = label.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_-]+/).filter(Boolean)
+  if (parts.some((p) => p.startsWith('pub'))) return false
+  return parts.some((p, i) =>
+    SECRET_PART.test(p) || p === 'seed' || p === 'pwd' ||
+    (p === 'key' && parts.some((q, j) => j !== i && KEY_QUALIFIER.has(q))) ||
+    (p.length > 3 && p.endsWith('key') && KEY_QUALIFIER.has(p.slice(0, -3))))
+}
+const LABELLED_SRC = `(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_-]{0,63})(\\\\?["']?[ \\t]*[:=][ \\t]*)` +
+  `(?:(\\\\?")((?:(?!\\\\?").)*)(\\\\?")?|(\\\\?')((?:(?!\\\\?').)*)(\\\\?')?|([^\\s"',}&\\\\]+))`
+function scrubLabelled(text) {
+  const re = new RegExp(LABELLED_SRC, 'g')
+  let out = '', last = 0, m
+  while ((m = re.exec(text))) {
+    const [whole, label, sep, dq, , dqEnd, sq, , sqEnd] = m
+    if (!isSecretLabel(label)) { re.lastIndex = m.index + label.length; continue }
+    const value = dq ? `${dq}[redacted]${dqEnd || ''}` : sq ? `${sq}[redacted]${sqEnd || ''}` : '[redacted]'
+    out += text.slice(last, m.index) + label + sep + value
+    last = m.index + whole.length
+  }
+  return out + text.slice(last)
+}
+
 const SECRETS = [
   // nostr+walletconnect://, nostrwalletconnect://, and the percent-encoded
   // form a connection string takes inside another URL (LB, 2026-12-06).
@@ -128,10 +170,11 @@ const SECRETS = [
      were eaten (OnlyBoosts' "starter wallet open failed The account changed
      …"), while a site line of twelve Title Case or capitalised words does
      not occur. The blind spot left is a phrase that mixes them word by word. */
-  [/\b[A-Za-z][a-z]{2,7}(?:[\s,"']+[a-z]{3,8}){11,23}\b/g, '[word list]'],
-  [/\b[A-Z][a-z]{2,7}(?:[\s,"']+[A-Z][a-z]{2,7}){11,23}\b/g, '[word list]'],
-  [/\b[A-Z]{3,8}(?:[\s,"']+[A-Z]{3,8}){11,23}\b/g, '[word list]'],
-  [/\b(secret|client_?secret|private_?key|privkey|preimage|seed|mnemonic|password|passphrase|token)(\s*["']?\s*[:=]\s*["']?)[^\s"',}&]+/gi, '$1$2[redacted]'],
+  [new RegExp(`\\b[A-Za-z][a-z]{2,7}(?:${WORD_SEP}[a-z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
+  [new RegExp(`\\b[A-Z][a-z]{2,7}(?:${WORD_SEP}[A-Z][a-z]{2,7}){11,23}\\b`, 'g'), '[word list]'],
+  [new RegExp(`\\b[A-Z]{3,8}(?:${WORD_SEP}[A-Z]{3,8}){11,23}\\b`, 'g'), '[word list]'],
+  scrubLabelled,
+  [/\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/g, 'Bearer [token]'],
   // An email address: the name goes, the domain stays. A Lightning address
   // has the same shape and goes the same way; the domain is the useful part.
   [/(?<![\w.+-])[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b/g, '[address]@$1'],
@@ -152,7 +195,15 @@ function percentDecode(s) {
 }
 
 export function scrubForReport(text) {
-  let s = percentDecode(percentDecode(String(text ?? '')))
-  for (const [re, to] of SECRETS) s = s.replace(re, to)
+  // Decoded until it stops changing, at most four times: a value encoded
+  // three times went out whole when it was decoded twice (the Coordinator's
+  // review, 2026-12-06).
+  let s = String(text ?? '')
+  for (let i = 0; i < 4; i++) {
+    const next = percentDecode(s)
+    if (next === s) break
+    s = next
+  }
+  for (const rule of SECRETS) s = typeof rule === 'function' ? rule(s) : s.replace(rule[0], rule[1])
   return s
 }

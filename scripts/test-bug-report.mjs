@@ -144,6 +144,39 @@ check('the Coordinator\'s battery (LB, 2026-12-06): encoded signer links, addres
   assert.equal(bl.scrubForReport('50% done, %ZZ and %E2%82'), '50% done, %ZZ and %E2%82')
 })
 
+check('the Coordinator\'s follow-up f (LB, 2026-12-06): any secret label, quoted, escaped or in a URL; three encodings; phrases joined or numbered', () => {
+  const cases = [
+    ['access_token=abc123def&x=1', 'abc123def', 'access_token=[redacted]&x=1'],
+    ['{"secretKey":"s3cr3tvalue"}', 's3cr3tvalue', '{"secretKey":"[redacted]"}'],
+    ['nwcSecret=zzzq9', 'zzzq9', 'nwcSecret=[redacted]'],
+    ['{\\"clientSecret\\":\\"esc4ped\\"}', 'esc4ped', '{\\"clientSecret\\":\\"[redacted]\\"}'],
+    ['password: "hunter 2" next', 'hunter', 'password: "[redacted]" next'],
+    ["passphrase='two words'", 'two words', "passphrase='[redacted]'"],
+    ['x-api-key: k3yk3y', 'k3yk3y', 'x-api-key: [redacted]'],
+    ['refresh_token=r3fr3sh', 'r3fr3sh', 'refresh_token=[redacted]'],
+    ['Authorization: Bearer abcdefghijklmnop', 'abcdefghijklmnop', 'Authorization: Bearer [token]'],
+    ['url=https://x.example/cb?access_token=leak99&y=2', 'leak99', 'url=https://x.example/cb?access_token=[redacted]&y=2'],
+    ['cut off {"secretKey":"abc def', 'abc def', 'cut off {"secretKey":"[redacted]'],
+  ]
+  for (const [text, bit, want] of cases) {
+    const out = bl.scrubForReport(text)
+    assert.ok(!out.includes(bit), `${bit} survived: ${out}`)
+    assert.equal(out, want)
+  }
+  const thrice = encodeURIComponent(encodeURIComponent(encodeURIComponent(`bunker://${'ab'.repeat(32)}?secret=shortsecret99`)))
+  assert.equal(bl.scrubForReport(`see ${thrice}`), 'see [signer link]')
+  const words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split(' ')
+  for (const t of [words.join('+'), words.join('-'), words.map((w, i) => `${i + 1}. ${w}`).join(' '),
+    words.map((w, i) => `${i + 1}) ${w}`).join('\n'), words.map((w, i) => `${i + 1} ${w}`).join(' ')]) {
+    assert.ok(!/abandon|ability|accident/.test(bl.scrubForReport(t)), t)
+  }
+  // Names that are not secrets stay, and so do their values.
+  for (const ok of ['pubkey=npub1xyz keysend=yes publicKey: npub1q', '{ commentAllowed: 255, descriptor: null, comment: "LocalBitcoinersEp039" }',
+    'status: 404, method: nip46, relay: wss://relay.example', 'key frames: 12, monkey=3']) {
+    assert.equal(bl.scrubForReport(ok), ok, ok)
+  }
+})
+
 check('ordinary text is left alone', () => {
   // A Lightning address loses its name and keeps its provider (an address
   // and an email look alike); the rest of the line stands.

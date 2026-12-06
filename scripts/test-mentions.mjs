@@ -610,7 +610,8 @@ ok('the Podcast Boosts form reads the expansion everywhere and tags on the donor
   // The message is fixed at the press (sentRef) from the expansion, and the
   // note, the presign, the payment and the repay all read that.
   assert.ok(ext.includes('sentRef.current = { message: expandedMessage.trim(), mentionPubkeys }'))
-  assert.ok(ext.includes('const sentMessage = () => sentRef.current?.message ?? expandedMessage.trim()'))
+  assert.ok(ext.includes('const sentMessage = () => sentRef.current.message'))
+  assert.ok(ext.includes('const sentMentions = () => sentRef.current.mentionPubkeys'), 'no fallback to the field')
   assert.equal((ext.match(/message: sentMessage\(\)/g) || []).length, 4, 'the note, the presign, the payment and the repay')
   assert.equal((ext.match(/message: expandedMessage\.trim\(\)/g) || []).length, 1, 'only the line that fixes it')
   assert.equal(/\bmessage\.trim\(\)/.test(ext), false)

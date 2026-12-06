@@ -475,7 +475,7 @@ export function sliceOutsideMentions(text, max, { bytes = false } = {}) {
   return s.slice(0, isLeadSurrogate(s.charCodeAt(n - 1)) ? n - 1 : n)
 }
 
-function isLeadSurrogate(code) { return code >= 0xd800 && code <= 0xdbff }
+export function isLeadSurrogate(code) { return code >= 0xd800 && code <= 0xdbff }
 function isTrailSurrogate(code) { return code >= 0xdc00 && code <= 0xdfff }
 
 /** UTF-8 bytes of `text`. An emoji is 4, an accented letter 2. */

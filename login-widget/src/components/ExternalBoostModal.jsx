@@ -370,8 +370,11 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
    */
   const [paying, setPaying] = useState(false)
   const sentRef = useRef(null)
-  const sentMessage = () => sentRef.current?.message ?? expandedMessage.trim()
-  const sentMentions = () => sentRef.current?.mentionPubkeys ?? mentionPubkeys
+  // No fallback to the field (the Coordinator's review, 2026-12-06): every
+  // caller runs after the press set `sentRef`, and a read before it would be
+  // a bug that should fail inside its caller's try, not send the field.
+  const sentMessage = () => sentRef.current.message
+  const sentMentions = () => sentRef.current.mentionPubkeys
   // A deletion is always taken; an insertion that does not fit is cut to fit,
   // with a line saying so (`fitEdit`).
   function onMessageChange(e) {
