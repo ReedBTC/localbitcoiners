@@ -20,6 +20,7 @@
  */
 import { SHOW_NOTE_MAX_MESSAGE } from './boostagram.js'
 import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'
+import { splitGif } from './gif.js'
 
 // Reed's limit, 2026-11-27. The recorder stops itself here and an attached
 // file longer than this (plus the slack below) is refused.
@@ -52,14 +53,22 @@ export const VOICE_TEXT_MAX = SHOW_NOTE_MAX_MESSAGE - VOICE_URL_LENGTH - 1
 // bites when a clip is attached to a text written longer than that. A cut
 // mid-npub would name nobody, so `sliceOutsideMentions` drops a mention it
 // cannot keep whole.
+//
+// ⚠️ A PICKED GIF IS THE TEXT'S LAST LINE (gif.js#withGif) AND YIELDS TO
+// NOTHING BUT THE CLIP. The order is words, GIF, clip, and when the cut bites
+// it is the WORDS that are shortened, never the GIF's link: the booster saw
+// the GIF under the field, and a link cut part way is a dead one. The form's
+// limit counts the GIF's line too, so this too never bites in practice.
 export function composeVoiceMessage(text, url) {
   const clip = String(url || '').trim()
   const body = String(text || '').trim()
   if (!clip) return body
   if (!body) return clip
-  const room = Math.max(0, SHOW_NOTE_MAX_MESSAGE - clip.length - 1)
-  const kept = sliceOutsideMentions(body, room).trimEnd()
-  return kept ? `${kept}\n${clip}` : clip
+  const { text: words, gifUrl } = splitGif(body)
+  const tail = gifUrl ? `${gifUrl}\n${clip}` : clip
+  const room = Math.max(0, SHOW_NOTE_MAX_MESSAGE - tail.length - 1)
+  const kept = sliceOutsideMentions(words, room).trimEnd()
+  return kept ? `${kept}\n${tail}` : tail
 }
 
 // "1:05", seconds floored. The recorder's countdown passes Math.ceil(left), so

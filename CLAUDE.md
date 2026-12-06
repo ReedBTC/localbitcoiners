@@ -707,6 +707,54 @@ if missed:
   family). The bots' `nostrify_mentions` leaves a `nostr:npub1…` as it is, so
   the site's show note and the bots' standalone still read alike.
 
+## A GIF in the boost (lb-gifs)
+
+Reed's ask, 2026-12-06: OnlyBoosts' GIF picker (their d571c5a1, ob-v275;
+`docs/money-paths.md` "A GIF In The Boost" in onlyboosts-web is the design
+record) on the show, episode and Podcast Boosts forms; the Feature boost
+leaves it off, as it leaves off the voice message. `lib/gif.js` (the link
+pattern, `withGif`, `splitGif`, `pickedGif`), `components/GifPicker.jsx` and
+`lib/gifGrid.js` (nostr.build's `gif-grid.js`, vendored byte for byte: copy
+a newer one over it, never edit it; `scripts/test-gif.mjs` pins its hash).
+The search is gifs.nostr.build, which admits a caller by its `Origin` alone:
+localbitcoiners.com is registered, localhost and 127.0.0.1 work unregistered,
+and a branch preview (`<branch>.localbitcoiners.pages.dev`) answers "GIFs are
+unavailable right now" until its origin is added there. Never send an
+`Authorization` header or put a key in the bundle; "GIFs from nostr.build",
+linked, stays in the picker. Things that fail silently if missed:
+
+- **The GIF is a line of the message, as the voice clip's link is.** Both
+  forms build `expandedMessage` as `withGif(expanded words, gif.url)`, so the
+  TLV, the LNURL comment, the 30078 receipts, the show note, the booster's
+  own note and a retry carry it with no change of their own, and the bots and
+  the boost cards (`note-media.js`, image by extension) need none either. The
+  order is words, GIF, voice clip (`composeVoiceMessage` splits the GIF off
+  and makes the WORDS yield to both links). The show note prints `💬 words`
+  and the link on the next line, exactly as the bots print that message.
+- **No `imeta`, and the oracle did not change.** OnlyBoosts writes and
+  validates a NIP-92 tag; here none is written, the allowlists refuse one,
+  and the Podcast Boosts note puts the link on its own line under the quoted
+  words (`splitGif` in `externalBoostagram.js`), outside the quotation marks.
+- **The link counts toward the limit and no cut lands inside it.** The pick
+  is measured with the words (10,000, or VOICE_TEXT_MAX with a clip; 200 on
+  the Podcast Boosts form) and declined with a line under the field when it
+  does not fit. `sliceOutsideMentions` drops any `http(s)://` link the cut
+  would land in, whole, as it drops a mention, so the TLV's 200, an LNURL
+  `commentAllowed` and the show note's 1500 never leave half an address.
+- **The picker lies over the card with the form `inert` under it.** The
+  Podcast Boosts modal renders it in the card; the show and episode form sits
+  inside the card's scrolling body, so its wrapper passes the card element
+  (`overlayHost`) and the form portals the picker into it, reporting open and
+  closed through `onOverlayChange` from a LAYOUT effect (a passive one let the
+  focus land on a still-inert GIF button). `gif-grid` must stay in the React
+  `className` (React rewrites the attribute and the module's own class goes,
+  putting the tiles over the search field).
+- **A widget modal steps the sticky nav under its scrim.** `scrollLock.js`
+  marks `<html data-lb-modal-open>` and `nav.css` drops `#top-nav` to 65
+  (scrim 70, page bars 60 and under); without it the nav covered the modal's
+  title and close ✕ at 375 px. The rule is new CSS, so it needs the `sw.js`
+  VERSION bump at merge to reach returning visitors.
+
 ## "New Member!" badge on the boost wall (lb-v84, 2026-10-08)
 
 `boosts.html` marks a supporter's first boost with a gold "🎉 New Member!"

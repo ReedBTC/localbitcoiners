@@ -407,7 +407,9 @@ ok('the show and episode form reads the EXPANDED message everywhere, and never t
   assert.equal(/\bmessage\.trim\(\)/.test(form), false, 'no copy of the raw field is sent anywhere')
   assert.equal((form.match(/message: sentMessageRef\.current \|\| expandedMessage\.trim\(\)/g) || []).length, 2, 'the retry’s presign and payment')
   assert.equal((form.match(/message: trimmedMessage,/g) || []).length, 4, 'the presign, the donor note, the show note and the queue')
-  assert.ok(form.includes('const expandedMessage = useMemo(() => mentionMapRef.current.expand(message), [message])'))
+  // Since the GIF picker (2026-12-06) the same memo appends the picked GIF's
+  // line after the expansion (scripts/test-gif.mjs holds that half).
+  assert.ok(form.includes('const expandedMessage = useMemo(() => withGif(mentionMapRef.current.expand(message), gif?.url), [message, gif])'))
 })
 ok('mentions are expanded BEFORE the voice clip is composed', () => {
   const at = form.indexOf('let trimmedMessage = expandedMessage.trim()')
@@ -417,10 +419,12 @@ ok('mentions are expanded BEFORE the voice clip is composed', () => {
 })
 ok('the limit is measured on the expansion, and a pick that would not fit is declined', () => {
   assert.ok(form.includes('const messageLimit = allowVoice && voiceClip ? VOICE_TEXT_MAX : MESSAGE_MAX_CHARS'))
-  assert.ok(form.includes('mentionMapRef.current.expand(next).length <= messageLimit'))
-  assert.ok(form.includes('if (map.expand(text).length > messageLimit) {'))
-  assert.ok(ext.includes('mentionMapRef.current.expand(next).length <= MAX_MESSAGE_CHARS'))
-  assert.ok(ext.includes('if (map.expand(text).length > MAX_MESSAGE_CHARS) {'))
+  // Measured with the picked GIF's line included (withGif), as everything
+  // sent carries it.
+  assert.ok(form.includes('withGif(mentionMapRef.current.expand(next), gif?.url).length <= messageLimit'))
+  assert.ok(form.includes('if (withGif(map.expand(text), gif?.url).length > messageLimit) {'))
+  assert.ok(ext.includes('withGif(mentionMapRef.current.expand(next), gif?.url).length <= MAX_MESSAGE_CHARS'))
+  assert.ok(ext.includes('if (withGif(map.expand(text), gif?.url).length > MAX_MESSAGE_CHARS) {'))
   assert.ok(ext.includes('{expandedMessage.length}/{MAX_MESSAGE_CHARS}'), 'the counter is the wire length')
   // `maxLength` may stay as an outer bound, and only because the expansion is
   // never shorter than the field (held under "the map" above); the cap that

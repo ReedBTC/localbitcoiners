@@ -12,6 +12,7 @@
  */
 
 import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'
+import { splitGif } from './gif.js'
 
 const TLV_BOOSTAGRAM = 7629169  // Podcasting 2.0 TLV record for the boostagram JSON
 // Boost Me Bitch's message cap. ⚠️ A MENTION IS 69 OF THEM on the wire
@@ -196,7 +197,11 @@ export function buildExternalNoteTemplate({
   const sats = Number(paidSats) || 0
   const paid = Number(legsPaid) || 0
   const total = Number(legsTotal) || 0
-  const msg = (message || '').trim()
+  // A picked GIF arrives as the message's last line (gif.js#withGif). It goes
+  // on a line of its own under the quoted words, never inside the quotation
+  // marks, where a client's link parser would take the closing mark with it
+  // (OnlyBoosts' layout). No `imeta` tag: a bare .gif link is drawn inline.
+  const { text: msg, gifUrl } = splitGif(message)
   const showEp = episodeTitle
     ? `${showTitle || 'a podcast'} • ${episodeTitle}`
     : (showTitle || 'a podcast')
@@ -220,6 +225,7 @@ export function buildExternalNoteTemplate({
   // themselves in the third person.
   if (from) lines.push(`👤 From ${from}`)
   if (msg) lines.push(`💬 "${sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)}"`)
+  if (gifUrl) lines.push(gifUrl)
   lines.push('')
   lines.push(`🎙️ ${showEp}`)
   if (bmbUrl) lines.push(bmbUrl)
@@ -299,7 +305,7 @@ function mentionTags(pubkeys) {
  */
 export function buildDonationNoteTemplate({ paidSats, message, senderName, mentionPubkeys = [] }) {
   const sats = Number(paidSats) || 0
-  const msg = (message || '').trim()
+  const { text: msg, gifUrl } = splitGif(message)   // as in the boost note
   const from = sanitizeSenderName(senderName)
   const lines = [
     DONATION_BANNER_URL,
@@ -310,6 +316,7 @@ export function buildDonationNoteTemplate({ paidSats, message, senderName, menti
   // from the donor.
   if (from) lines.push(`👤 From ${from}`)
   if (msg) lines.push(`💬 "${sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)}"`)
+  if (gifUrl) lines.push(gifUrl)
   lines.push('')
   lines.push(DONATION_URL)
 
@@ -363,6 +370,13 @@ export function donationHeadline(sats) {
  * So: if the descriptor does not fit whole, it is dropped and the message takes
  * the full allowance. If it fits, the message takes whatever is left.
  *
+ * ⚠️ A LINK IN THE MESSAGE IS HELD TO THE SAME RULE (2026-12-06, when the GIF
+ * picker made a link the message's last line): `sliceOutsideMentions` drops a
+ * link the cut would land in rather than shortening it, as it drops a
+ * mention. The words before it stay. `commentAllowed` is the recipient's own
+ * figure (Alby 255, Primal and Strike 200, Minibits 100), so a GIF can be
+ * left out here while the keysend legs of the same boost carry it.
+ *
  * ⚠️ AND A MISSING DESCRIPTOR IS NEVER FATAL. `/api/boostbox` fails closed on an
  * unconfigured key, a timeout or an upstream refusal, and every one of those
  * arrives here as an empty `descriptorUrl`. The leg still pays and the
@@ -372,8 +386,9 @@ export function donationHeadline(sats) {
 export function buildLnurlComment({ descriptorUrl, message, commentAllowed }) {
   const allowed = Number(commentAllowed) || 0
   if (allowed <= 0) return ''
-  // Every cut of the message keeps a mention whole or drops it
-  // (`sliceOutsideMentions`): half an npub in a comment names nobody.
+  // Every cut of the message keeps a mention or a link whole or drops it
+  // (`sliceOutsideMentions`): half an npub names nobody, and half a GIF's
+  // address is a dead link.
   const msg = sliceOutsideMentions((message || '').trim(), MAX_MESSAGE_CHARS)
   const url = (descriptorUrl || '').trim()
   if (!url) return sliceOutsideMentions(msg, allowed)

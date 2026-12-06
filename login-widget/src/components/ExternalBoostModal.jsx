@@ -53,6 +53,8 @@ import { fireConfetti } from '../lib/confetti.js'
 import ConfirmLeaveOverlay from './ConfirmLeaveOverlay.jsx'
 import LoginButton from './LoginButton.jsx'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
+import GifPicker from './GifPicker.jsx'
+import { withGif } from '../lib/gif.js'
 import { createMentionMap, insertMention, mentionedPubkeys } from '../../../assets/js/mention-search.js'
 import ReportLink from './ReportLink.jsx'
 
@@ -324,12 +326,32 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
   const messageRef = useRef(null)
   const [caret, setCaret] = useState(0)
   const [mentionNotice, setMentionNotice] = useState('')
-  const expandedMessage = useMemo(() => mentionMapRef.current.expand(message), [message])
+  /**
+   * The GIF picked for this boost (`GifPicker.jsx`, OnlyBoosts' feature,
+   * ported 2026-12-06), or null.
+   *
+   * ⚠️ IT IS PART OF THE MESSAGE, NOT A FIELD BESIDE IT. `withGif` puts its
+   * link on a line of its own after the words, and that one string is still
+   * `expandedMessage`, the only form anything below reads: the show's app
+   * receives the link in the boostagram, the LNURL comment carries it whole or
+   * not at all, and the note puts it on its own line under the quoted words
+   * (`splitGif` in the builders). The link counts toward the 200 like every
+   * other character: a pick that does not fit is declined, and nothing is
+   * shortened to make room for it. The object is kept only for the preview
+   * under the field; no `imeta` is written.
+   */
+  const [gif, setGif] = useState(null)
+  const [gifOpen, setGifOpen] = useState(false)
+  const gifButtonRef = useRef(null)
+  const expandedMessage = useMemo(() => withGif(mentionMapRef.current.expand(message), gif?.url), [message, gif])
+  // What the link costs out of the cap: its own characters, and the line
+  // break when there are words above it.
+  const gifChars = gif ? expandedMessage.length - withGif(mentionMapRef.current.expand(message), '').length : 0
   const mentionPubkeys = useMemo(() => mentionedPubkeys(expandedMessage), [expandedMessage])
   function onMessageChange(e) {
     const next = e.target.value
     setCaret(e.target.selectionStart)
-    if (next.length < message.length || mentionMapRef.current.expand(next).length <= MAX_MESSAGE_CHARS) {
+    if (next.length < message.length || withGif(mentionMapRef.current.expand(next), gif?.url).length <= MAX_MESSAGE_CHARS) {
       setMessage(next)
       setMentionNotice('')
     }
@@ -339,7 +361,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
     const map = mentionMapRef.current
     const label = map.label(profile)
     const { text, caret: nextCaret } = insertMention(message, range, label)
-    if (map.expand(text).length > MAX_MESSAGE_CHARS) {
+    if (withGif(map.expand(text), gif?.url).length > MAX_MESSAGE_CHARS) {
       // `nostr:` + a 63-character npub, which is what the wire carries.
       setMentionNotice(`No room for @${label}: a mention takes 69 of the ${MAX_MESSAGE_CHARS} characters.`)
       return
@@ -351,7 +373,24 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
       const ta = messageRef.current
       if (ta) { ta.focus(); ta.setSelectionRange(nextCaret, nextCaret) }
     })
-  }, [message])
+  }, [message, gif])
+  // Focus goes back to the button the picker was opened from, on a pick and
+  // on a cancel alike; the form under the picker is inert until then.
+  function closeGifPicker() {
+    setGifOpen(false)
+    requestAnimationFrame(() => gifButtonRef.current?.focus())
+  }
+  function onGifPick(picked) {
+    const words = mentionMapRef.current.expand(message)
+    const whole = withGif(words, picked.url).length
+    if (whole > MAX_MESSAGE_CHARS) {
+      setMentionNotice(`No room for that GIF: its link takes ${whole - withGif(words, '').length} of the ${MAX_MESSAGE_CHARS} characters. Shorten the message and pick it again.`)
+    } else {
+      setGif(picked)
+      setMentionNotice('')
+    }
+    closeGifPicker()
+  }
   const [anonymous, setAnonymous] = useState(false)
   // The signed-out identity route: a name, or nothing. Held raw so the field
   // behaves like a field; every read of it goes through `typedName`.
@@ -1041,6 +1080,9 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         noteHint: '',
       }
   const headerTitle = copy.header
+  // The picker belongs to the form and to nothing after it: once a payment
+  // starts the message is spent, and the card must never sit inert under it.
+  const pickingGif = gifOpen && hasValue && phase === 'form'
   const allPaid = phase === 'done' && activeCount > 0 && paidCount === activeCount
 
   // ⚠️ THE SUMMARY MUST NOT TELL THE DONOR TO RE-SEND A LEG WE CANNOT PROVE
@@ -1067,13 +1109,17 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
     <>
       <div className={`fixed inset-0 bg-[var(--scrim,rgba(45,32,16,0.62))] z-[70] transition-opacity duration-200 ${visible ? 'opacity-100' : 'opacity-0'}`} aria-hidden="true" />
       <div className="fixed inset-0 z-[71] flex items-center justify-center p-3 sm:p-4 overflow-hidden" role="dialog" aria-label={headerTitle}>
-        <div className={`relative bg-[var(--modal-bg,#fbf6ea)] border border-[var(--modal-line,#d4c4a0)] rounded-lg w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col shadow-[0_24px_60px_-12px_rgba(11,58,82,0.28),0_0_0_1px_rgba(11,58,82,0.06)] transition-[opacity,transform] duration-200 ${visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}`}>
-          <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-[var(--modal-line,#d4c4a0)] shrink-0">
+        <div className={`relative bg-[var(--modal-bg,#fbf6ea)] border border-[var(--modal-line,#d4c4a0)] rounded-lg w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col shadow-[0_24px_60px_-12px_rgba(11,58,82,0.28),0_0_0_1px_rgba(11,58,82,0.06)] transition-[opacity,transform] duration-200 ${visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'} ${pickingGif ? 'min-h-[min(36rem,calc(100dvh-1.5rem))]' : ''}`}>
+          {/* `inert` on the two halves of the form while the GIF picker lies
+              over them: nothing under it takes a tab stop, a tap or a screen
+              reader's cursor. An empty string, because React 18 drops a
+              boolean on an attribute it does not know. */}
+          <div inert={pickingGif ? '' : undefined} className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-[var(--modal-line,#d4c4a0)] shrink-0">
             <h2 className="text-base font-semibold text-[var(--ink,#2d2010)] font-[family-name:var(--font-display,'Playfair_Display',Georgia,serif)]">{headerTitle}</h2>
             <button onClick={guardedClose} className="text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] transition-colors text-lg leading-none" aria-label="Close">✕</button>
           </div>
 
-          <div className="px-4 sm:px-6 py-5 space-y-4 flex-1 min-h-0 overflow-y-auto">
+          <div inert={pickingGif ? '' : undefined} className="px-4 sm:px-6 py-5 space-y-4 flex-1 min-h-0 overflow-y-auto">
             {copy.subject && (
               <div className="text-xs text-[var(--muted,#6b5a3e)] leading-snug">
                 <span className="font-semibold text-[var(--ink,#2d2010)]">{copy.subject}</span>
@@ -1230,9 +1276,27 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
                     <MentionAutocomplete textareaRef={messageRef} value={message} caret={caret} onPick={onMentionPick} isPicked={isMentionPicked} />
                   </div>
                   <div className="mt-1 flex items-baseline justify-between gap-3">
-                    <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice}</p>
+                    <div className="min-w-0 flex items-baseline gap-2">
+                      <button ref={gifButtonRef} type="button" onClick={() => setGifOpen(true)} aria-label={gif ? 'Change the GIF' : 'Add a GIF'}
+                        className="shrink-0 px-2 py-0.5 rounded-md border border-[var(--modal-line,#d4c4a0)] text-[11px] font-semibold tracking-wide text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)] transition-colors">GIF</button>
+                      <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice}</p>
+                    </div>
                     <p className="text-[10px] text-[var(--muted,#6b5a3e)] text-right shrink-0">{expandedMessage.length}/{MAX_MESSAGE_CHARS}</p>
                   </div>
+                  {/* One animated <img>, the small preview and never the
+                      original file (often megabytes). The grid's rule against
+                      animated images is about hundreds of them. */}
+                  {gif && (
+                    <div className="mt-2 flex items-center gap-3">
+                      <img src={gif.animated || gif.still || gif.url} alt={gif.title || 'The GIF you picked'}
+                        className="h-20 w-auto max-w-[9rem] rounded-lg object-cover bg-[var(--modal-inset,#f1e8d2)]" />
+                      <div className="min-w-0 text-[11px] text-[var(--muted,#6b5a3e)] leading-snug">
+                        <p>The GIF is sent as a link at the end of your message and takes {gifChars} of the {MAX_MESSAGE_CHARS} characters.</p>
+                        <button type="button" onClick={() => { setGif(null); setMentionNotice('') }}
+                          className="mt-1 underline text-[var(--brand-d,#d97b0e)] hover:text-[var(--ink,#2d2010)]">Remove the GIF</button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* ⚠️ THE LABEL CARRIES ITS OWN SCOPE, and a bare "Boost
@@ -1460,6 +1524,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
           {confirmLeave && progressActive && (
             <ConfirmLeaveOverlay paid={paidCount} total={activeCount || recipients.length} onStay={() => setConfirmLeave(false)} onLeave={requestClose} />
           )}
+          {pickingGif && <GifPicker onPick={onGifPick} onClose={closeGifPicker} />}
         </div>
       </div>
     </>
