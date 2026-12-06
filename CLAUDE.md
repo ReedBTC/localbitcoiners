@@ -39,10 +39,11 @@ The boost flow was ported back from the OnlyBoosts fork in 2026-08 (merge
 - **Every widget change ends the same way**: `cd login-widget && npm run build`
   (three vite targets, including the edge signer
   `functions/_shared/nostr-sign.js`), bump `VERSION` in `sw.js`, commit the
-  rebuilt bundle, then run the six test scripts from the repo root:
+  rebuilt bundle, then run the seven test scripts from the repo root:
   `node scripts/test-sign-boost.mjs`, `test-boost-modal-render.mjs`,
   `test-keysend-upgrade.mjs`, `test-boostbox.mjs`, `test-payment-lookup.mjs`,
-  `test-voice-message.mjs`.
+  `test-voice-message.mjs`, `test-session-secret.mjs` (the last also checks
+  the built bundle, so it is red until it is rebuilt).
   They prove shapes, not rendering — after a structural change, open a modal
   in a browser.
 - **`assets/css/theme.css` and the widget's `var()` fallbacks are mirrors.**
@@ -90,6 +91,36 @@ runner (`payAllLegs.js`) restates the keysend leg rather than importing it:
   NWC and WebLN) pay what it returns and fail cleanly before any wallet is
   asked when it returns null. `leg.recipient.address` stays as published.
   `test-keysend-upgrade.mjs` scans the call sites.
+
+## A phone stays logged in, and the login modal opens behind a tap (lb-session-report, 2026-12-06)
+
+Ported from OnlyBoosts (their 059d1ab0, 2026-10-29). A NIP-46 login (Amber,
+nsec.app, a bunker) kept its client secret in sessionStorage alone, so a
+phone evicting the tab, or an installed PWA being reopened, left the record
+without its secret: the page-load restore answered `permanent`, and
+`forceLogoutWithMessage` logged the member out, wiped their saved wallet
+connection (it is a hard disconnect) and opened the login modal unasked.
+Things that fail silently if missed:
+
+- **The secret has an at-rest copy** (`login-widget/src/lib/secretAtRest.js`):
+  AES-GCM under a non-extractable WebCrypto key held in IndexedDB
+  (`lb_keys`), the ciphertext in localStorage (`lb_nostr_nip46_secret_v1`).
+  `saveSession` writes it, `clearSession` drops it, and `restoreSession` reads
+  it only when the tab's copy is gone, re-seeding sessionStorage. A session
+  saved before this change is wrapped on its next restore, after the record's
+  checks pass. A dump of either store is useless alone; a script live on the
+  origin can unwrap it, which was already true of the sessionStorage copy.
+  An extension login never had the problem, and an nsec login is still never
+  persisted.
+- **The login modal opens behind a tap, never on page load.**
+  `forceLogoutWithMessage` takes `openLogin`; the boot path's `permanent`
+  branch passes `false` and shows an info toast ("Your login ended. Use Log
+  in at the top when you need it."). The gesture-backed callers
+  (`ensureRealRestore`, `ensureSignerVerified`) still open it.
+- **The wrapping key is generated before its IndexedDB transaction opens.**
+  Awaiting WebCrypto inside the transaction can let it commit early (Safari
+  is not promised to tolerate it). `test-session-secret.mjs` holds the codec,
+  this ordering, the wiring and the boot path.
 
 ## The homepage is rails, the feeds are pages (rails-homepage, lb-v95; headings and Top Episodes lb-v100)
 
