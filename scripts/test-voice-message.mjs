@@ -153,7 +153,8 @@ console.log('wiring')
 ok('a retry reports the message the initial run sent, never a fresh copy of the text box', () => {
   const src = readFileSync(new URL('../login-widget/src/components/MultiLegBoostForm.jsx', import.meta.url), 'utf8')
   assert.equal((src.match(/message:\s*message\.trim\(\)/g) || []).length, 0)
-  assert.equal((src.match(/message:\s*sentMessageRef\.current \|\| message\.trim\(\)/g) || []).length, 2)
+  // The fallback is the mention-expanded text (test-mentions.mjs holds the rest).
+  assert.equal((src.match(/message:\s*sentMessageRef\.current \|\| expandedMessage\.trim\(\)/g) || []).length, 2)
 })
 ok('the Feature boost has no voice message; show and episode boosts do', () => {
   const show = readFileSync(new URL('../login-widget/src/components/BoostModal.jsx', import.meta.url), 'utf8')

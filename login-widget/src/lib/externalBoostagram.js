@@ -11,8 +11,16 @@
  * the podcasters' tooling (Helipad, etc.) parses our boosts like any other.
  */
 
+import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'
+
 const TLV_BOOSTAGRAM = 7629169  // Podcasting 2.0 TLV record for the boostagram JSON
-export const MAX_MESSAGE_CHARS = 200  // match Boost Me Bitch's message cap
+// Boost Me Bitch's message cap. ⚠️ A MENTION IS 69 OF THEM on the wire
+// (`nostr:` + the npub), whatever the field shows: the Podcast Boosts form
+// measures the EXPANDED message against this, and every cut below goes
+// through `sliceOutsideMentions` so a longer message from the show's own
+// form (whose keysend legs come through `buildBoostagram` too) never leaves
+// half an npub in the TLV.
+export const MAX_MESSAGE_CHARS = 200
 // Rides in the TLV record, so it is what the recipient's Helipad (or any other
 // boostagram reader) shows as the sending app. Left as LB's on fork; every
 // boost sent before this was mislabelled to the podcaster.
@@ -126,7 +134,7 @@ export function buildBoostagram({
     ts: 0,
   }
   const msg = (message || '').trim()
-  if (msg) b.message = msg.slice(0, MAX_MESSAGE_CHARS)
+  if (msg) b.message = sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)
   if (senderName) b.sender_name = senderName
   if (senderPubkey) b.sender_id = senderPubkey
   if (showTitle) b.podcast = showTitle
@@ -161,9 +169,10 @@ export function toWeblnRecords(boostagram, recipient) {
 /**
  * Unsigned kind-1 "I boosted" note for an external episode. Uses the external
  * show's NIP-73 guid tags + the Boost Me Bitch episode URL; keeps
- * client=localbitcoiners.com; NO `nostr:` mention (external shows have no
- * Nostr identity we can vouch for). Published only when the booster is signed
- * in (user-signed), after settlement confirms — the caller enforces that.
+ * client=localbitcoiners.com; no `nostr:` mention OF THE SHOW (external shows
+ * have no Nostr identity we can vouch for; the donor's own @mentions ride in
+ * the message). Published only when the booster is signed in (user-signed),
+ * after settlement confirms — the caller enforces that.
  *
  * ⚠️ `paidSats` IS WHAT ACTUALLY SETTLED, NOT WHAT THE DONOR TYPED. A boost
  * distributes across a show's value block and any leg of it can fail, so the
@@ -177,9 +186,12 @@ export function toWeblnRecords(boostagram, recipient) {
  * `legsPaid` / `legsTotal` disclose the shortfall in words. `legsTotal`
  * excludes legs allocated zero sats: a leg that was never attempted did not
  * fail, and counting it would understate the outcome.
+ *
+ * `mentionPubkeys` is the donor route's alone; see `mentionTags`.
  */
 export function buildExternalNoteTemplate({
   paidSats, legsPaid, legsTotal, message, senderName, showTitle, episodeTitle, podcastGuid, itemGuid, bmbUrl,
+  mentionPubkeys = [],
 }) {
   const sats = Number(paidSats) || 0
   const paid = Number(legsPaid) || 0
@@ -207,7 +219,7 @@ export function buildExternalNoteTemplate({
   // from the donor, and a "From" line on it would be the author naming
   // themselves in the third person.
   if (from) lines.push(`👤 From ${from}`)
-  if (msg) lines.push(`💬 "${msg.slice(0, MAX_MESSAGE_CHARS)}"`)
+  if (msg) lines.push(`💬 "${sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)}"`)
   lines.push('')
   lines.push(`🎙️ ${showEp}`)
   if (bmbUrl) lines.push(bmbUrl)
@@ -227,8 +239,29 @@ export function buildExternalNoteTemplate({
   if (podcastGuid) { tags.push(['i', `podcast:guid:${podcastGuid}`]); tags.push(['k', 'podcast:guid']) }
   if (itemGuid) { tags.push(['i', `podcast:item:guid:${itemGuid}`]); tags.push(['k', 'podcast:item:guid']) }
   tags.push(['amount', String(Math.round(sats * 1000))])
+  for (const t of mentionTags(mentionPubkeys)) tags.push(t)
 
   return { kind: 1, created_at: Math.floor(Date.now() / 1000), content: lines.join('\n'), tags }
+}
+
+/**
+ * NIP-27: a `p` tag for every person the message mentions as `nostr:npub1…`,
+ * so their client can notify them. ⚠️ THE DONOR ROUTE ONLY. The modal passes
+ * the list when the donor's own key signs, and nothing when the show key does
+ * (the bot route): `functions/api/sign-boost.js` refuses `p` outright, because
+ * a note that mentions strangers under an identity carrying our NIP-05 is the
+ * harassment vehicle its allowlist exists to close. The mention still rides
+ * in the text on that route and renders as one; it just notifies nobody. The
+ * default is empty so the oracle's test, fed by these builders, sees the
+ * shape it validates. (OnlyBoosts' rule, ported with their mentions.)
+ */
+function mentionTags(pubkeys) {
+  const out = []
+  for (const pk of Array.isArray(pubkeys) ? pubkeys : []) {
+    const hex = String(pk || '').toLowerCase()
+    if (/^[0-9a-f]{64}$/.test(hex) && !out.some((t) => t[1] === hex)) out.push(['p', hex])
+  }
+  return out
 }
 
 /**
@@ -264,7 +297,7 @@ export function buildExternalNoteTemplate({
  * three things this note must not have — so a donation cannot be signed by the
  * bot through the boost path. See `validateDonationTemplate` there.
  */
-export function buildDonationNoteTemplate({ paidSats, message, senderName }) {
+export function buildDonationNoteTemplate({ paidSats, message, senderName, mentionPubkeys = [] }) {
   const sats = Number(paidSats) || 0
   const msg = (message || '').trim()
   const from = sanitizeSenderName(senderName)
@@ -276,7 +309,7 @@ export function buildDonationNoteTemplate({ paidSats, message, senderName }) {
   // claim. Only the bot path passes a name; a donor-signed note is already
   // from the donor.
   if (from) lines.push(`👤 From ${from}`)
-  if (msg) lines.push(`💬 "${msg.slice(0, MAX_MESSAGE_CHARS)}"`)
+  if (msg) lines.push(`💬 "${sliceOutsideMentions(msg, MAX_MESSAGE_CHARS)}"`)
   lines.push('')
   lines.push(DONATION_URL)
 
@@ -290,6 +323,7 @@ export function buildDonationNoteTemplate({ paidSats, message, senderName }) {
     ['client', 'localbitcoiners.com'],
     ['r', DONATION_URL],
   ]
+  for (const t of mentionTags(mentionPubkeys)) tags.push(t)   // donor route only; see mentionTags
 
   return { kind: 1, created_at: Math.floor(Date.now() / 1000), content: lines.join('\n'), tags }
 }
@@ -338,18 +372,21 @@ export function donationHeadline(sats) {
 export function buildLnurlComment({ descriptorUrl, message, commentAllowed }) {
   const allowed = Number(commentAllowed) || 0
   if (allowed <= 0) return ''
-  const msg = (message || '').trim().slice(0, MAX_MESSAGE_CHARS)
+  // Every cut of the message keeps a mention whole or drops it
+  // (`sliceOutsideMentions`): half an npub in a comment names nobody.
+  const msg = sliceOutsideMentions((message || '').trim(), MAX_MESSAGE_CHARS)
   const url = (descriptorUrl || '').trim()
-  if (!url) return msg.slice(0, allowed)
+  if (!url) return sliceOutsideMentions(msg, allowed)
 
   const descriptor = `rss::payment::boost ${url}`
   // Not merely "too long to be useful": a partial URL is an active harm,
   // because the recipient's tooling will try to fetch it.
-  if (descriptor.length > allowed) return msg.slice(0, allowed)
+  if (descriptor.length > allowed) return sliceOutsideMentions(msg, allowed)
   if (!msg) return descriptor
 
   // One space between them, so the remaining budget is what is left after it.
   const remaining = allowed - descriptor.length - 1
   if (remaining <= 0) return descriptor
-  return `${descriptor} ${msg.slice(0, remaining)}`
+  const rest = sliceOutsideMentions(msg, remaining)
+  return rest ? `${descriptor} ${rest}` : descriptor
 }

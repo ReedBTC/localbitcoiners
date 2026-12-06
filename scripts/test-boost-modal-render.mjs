@@ -40,6 +40,9 @@ import { readFileSync } from 'node:fs'
 // these takes the widget root down mid-payment.
 const TARGETS = [
   ['login-widget/src/components/ExternalBoostModal.jsx', 'export default function ExternalBoostModal'],
+  // The show and episode form: its body grew the @mention bindings, which
+  // read the voice clip's state (2026-12-06).
+  ['login-widget/src/components/MultiLegBoostForm.jsx', 'export default function MultiLegBoostForm'],
 ]
 
 let passed = 0
@@ -198,6 +201,7 @@ console.log('\nThe themed classes emit real CSS:')
     'ExternalBoostModal', 'WalletConnectModal', 'LoginModal', 'LoginScreen', 'BoostModal',
     'MultiLegBoostForm', 'BugReportModal', 'ConfirmLeaveOverlay', 'ModalErrorBoundary',
     'IdentityDropdown', 'BoostProgressView', 'BoostExpectations', 'ToastHost', 'LoginButton',
+    'MentionAutocomplete',
   ]
   const offenders = []
   for (const name of styled) {

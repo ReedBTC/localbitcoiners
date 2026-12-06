@@ -19,6 +19,7 @@
  * attached is VOICE_TEXT_MAX).
  */
 import { SHOW_NOTE_MAX_MESSAGE } from './boostagram.js'
+import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'
 
 // Reed's limit, 2026-11-27. The recorder stops itself here and an attached
 // file longer than this (plus the slack below) is refused.
@@ -44,13 +45,21 @@ export function voiceClipHash(url) {
 export const VOICE_URL_LENGTH = 95
 export const VOICE_TEXT_MAX = SHOW_NOTE_MAX_MESSAGE - VOICE_URL_LENGTH - 1
 
+// ⚠️ THE TEXT IS THE MENTION-EXPANDED MESSAGE, AND THE CUT NEVER LANDS INSIDE
+// A MENTION. The form expands `@label` to `nostr:npub1…` (69 characters)
+// BEFORE composing, so the cut sees what will be published; the field measures
+// the expanded text against VOICE_TEXT_MAX already, and this cut is what still
+// bites when a clip is attached to a text written longer than that. A cut
+// mid-npub would name nobody, so `sliceOutsideMentions` drops a mention it
+// cannot keep whole.
 export function composeVoiceMessage(text, url) {
   const clip = String(url || '').trim()
   const body = String(text || '').trim()
   if (!clip) return body
   if (!body) return clip
   const room = Math.max(0, SHOW_NOTE_MAX_MESSAGE - clip.length - 1)
-  return `${body.slice(0, room).trimEnd()}\n${clip}`
+  const kept = sliceOutsideMentions(body, room).trimEnd()
+  return kept ? `${kept}\n${clip}` : clip
 }
 
 // "1:05", seconds floored. The recorder's countdown passes Math.ceil(left), so

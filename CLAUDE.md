@@ -593,6 +593,44 @@ Things that fail silently if missed:
   one clip at a time per page, and saves by fetch-to-blob (the `download`
   attribute is ignored cross-origin; Primal answers CORS `*`).
 
+## @Mentions in the boost forms (lb-mentions)
+
+Reed's ask, 2026-12-06: "@RevHodl" in a boost message looks the person up
+and tags them, as on OnlyBoosts. Their module and menu are ported as they
+stand (their 9e8f4a01 and the spaced lead-in of 83eef415; `docs/mentions.md`
+in onlyboosts-web is the design record), without the `:)` smiley swap:
+`assets/js/mention-search.js` (Primal `user_search`, ranked by followers,
+eight shown; dependency-free, imported by relative path and inlined by Vite;
+NOT merged with `primalSearch.js`, the meetup search) and
+`components/MentionAutocomplete.jsx`, wired into `MultiLegBoostForm` (show
+and episode boosts) and `ExternalBoostModal` (Podcast Boosts).
+`scripts/test-mentions.mjs` holds the rules below. Things that fail silently
+if missed:
+
+- **Everything sent reads `expandedMessage`, never the field.** The field
+  shows `@label`; the per-form map turns it into `nostr:npub1…` (and
+  normalises a pasted `@npub1…` or bare npub). A note that says `@RevHodl`
+  publishes fine and mentions nobody. On the show form `trimmedMessage` is
+  built from it, so the TLV, the 30078 receipts, the show note, the donor's
+  note and `sentMessageRef` all carry the URI; the external modal's TLV,
+  LNURL comment, note, presign and repay read it too.
+- **Mentions are expanded BEFORE the voice clip is composed, and no cut
+  lands inside one.** A mention is 69 characters against a label of a few,
+  so both forms measure their limit on the expansion (`messageLimit`: 10,000,
+  or VOICE_TEXT_MAX with a clip; 200 on the external form) and decline a pick
+  that would not fit with a line under the field. `maxLength` stays as an
+  outer bound only (the expansion is never shorter). The cuts after the field
+  (the clip's room in `composeVoiceMessage`, the TLV's 200 in
+  `buildBoostagram`, `buildLnurlComment`'s `commentAllowed`, the show note's
+  1500) go through `sliceOutsideMentions`, which drops a mention it cannot
+  keep whole.
+- **`p` tags only on a note the booster signs.** `buildEpisodeBoostShareTemplate`
+  and the external builders take `mentionPubkeys` (default empty); the forms
+  pass it on the donor route alone. The show note `/api/sign-boost` signs
+  carries the mention as text and no `p` (the oracle refuses `p` on every
+  family). The bots' `nostrify_mentions` leaves a `nostr:npub1…` as it is, so
+  the site's show note and the bots' standalone still read alike.
+
 ## "New Member!" badge on the boost wall (lb-v84, 2026-10-08)
 
 `boosts.html` marks a supporter's first boost with a gold "🎉 New Member!"

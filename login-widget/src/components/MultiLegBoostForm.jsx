@@ -24,7 +24,7 @@
  *     close doesn't queue a boost the user already aborted.
  */
 
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { isSafeUrl } from '../lib/utils.js'
 import {
   SITE_URL,
@@ -47,9 +47,24 @@ import BoostProgressView from './BoostProgressView.jsx'
 import VoiceRecorder from './VoiceRecorder.jsx'
 import { uploadBlob } from '../lib/blossom.js'
 import { composeVoiceMessage, voiceClipHash, voiceFilename, VOICE_TEXT_MAX } from '../lib/voiceMessage.js'
+import MentionAutocomplete from './MentionAutocomplete.jsx'
+import { createMentionMap, insertMention, mentionedPubkeys } from '../../../assets/js/mention-search.js'
 
 const MIN_SATS = 100
 const MAX_SATS = 5_000_000
+// The message's limit without a voice clip: the kind 30078 receipt's own cap
+// (`MAX_BOOSTAGRAM_MESSAGE_CHARS` in boostagram.js). With a clip it is
+// VOICE_TEXT_MAX. Both are measured on the EXPANDED message; see `messageLimit`.
+const MESSAGE_MAX_CHARS = 10_000
+// The field grows with its text up to this, then scrolls inside itself, so a
+// long message (the naddr-interpolated boost-existing-meetup flow) does not
+// push the modal arbitrarily tall.
+const MESSAGE_MAX_PX = 160
+function fitMessageHeight(el) {
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, MESSAGE_MAX_PX) + 'px'
+}
 export const DEFAULT_SENDER_NAME = 'A Local Bitcoiner'
 
 export default function MultiLegBoostForm({
@@ -65,7 +80,7 @@ export default function MultiLegBoostForm({
   // Who the free-text message is addressed to. The default names the show
   // because the episode flow is this form's usual host; the site-tip wrapper
   // overrides it, where there is no show and the note goes to Local Bitcoiners.
-  messagePlaceholder = 'Leave a note for the show + guests',
+  messagePlaceholder = 'Leave a note for the show + guests. Type @ to mention someone.',
   onCancelled,
   // Phase 2 of the OnlyBoosts port: there is no login gate in front of this
   // form any more, so it needs a way to OFFER a login (the checkout-skin
@@ -138,6 +153,67 @@ export default function MultiLegBoostForm({
   // The message as the initial run sent it (the clip's link included), which
   // a single-leg retry must report unchanged.
   const sentMessageRef = useRef('')
+
+  /**
+   * @mentions (OnlyBoosts' feature, ported 2026-12-06 on Reed's ask). The
+   * field shows `@RevHodl`; everything the boost sends carries
+   * `nostr:npub1…`, the NIP-27 form every Nostr client and Helipad render as a
+   * mention. `mentionMapRef` holds the labels picked from the menu and
+   * `expandedMessage` is the only form of the message anything below reads:
+   * the keysend TLV, the 30078 receipts, the show note the site signs, the
+   * booster's own note and a retry's `sentMessageRef`. A note that says
+   * `@RevHodl` would publish fine and mention nobody, which is why
+   * `scripts/test-mentions.mjs` holds those reads by text scan.
+   *
+   * ⚠️ THE LIMIT IS MEASURED ON THE EXPANDED TEXT. A mention is 69 characters
+   * on the wire (`nostr:` + the npub) against a label of a few in the field,
+   * so `onMessageChange` refuses an edit whose expansion would not fit and a
+   * pick that would not fit is declined with a line under the field, never
+   * inserted and cut: half an npub names nobody. `maxLength` stays on the
+   * field as an outer bound only (the expansion is never shorter than the
+   * field), so a long paste is still trimmed the way it always was.
+   *
+   * The `p` tags a mention earns go on the booster's own note alone (the
+   * donor route). The show note the site signs carries the mention as text
+   * and no `p`; the signing oracle refuses one.
+   */
+  const mentionMapRef = useRef(null)
+  if (!mentionMapRef.current) mentionMapRef.current = createMentionMap()
+  const messageRef = useRef(null)
+  const [caret, setCaret] = useState(0)
+  const [mentionNotice, setMentionNotice] = useState('')
+  const expandedMessage = useMemo(() => mentionMapRef.current.expand(message), [message])
+  const messageLimit = allowVoice && voiceClip ? VOICE_TEXT_MAX : MESSAGE_MAX_CHARS
+  function onMessageChange(e) {
+    const next = e.target.value
+    setCaret(e.target.selectionStart)
+    // A deletion is always accepted, so a text already over the limit (a clip
+    // attached after it was written) can still be shortened.
+    if (next.length < message.length || mentionMapRef.current.expand(next).length <= messageLimit) {
+      setMessage(next)
+      setMentionNotice('')
+      fitMessageHeight(e.target)
+    }
+  }
+  const isMentionPicked = useCallback((label) => mentionMapRef.current.has(label), [])
+  const onMentionPick = useCallback((profile, range) => {
+    const map = mentionMapRef.current
+    const label = map.label(profile)
+    const { text, caret: nextCaret } = insertMention(message, range, label)
+    if (map.expand(text).length > messageLimit) {
+      // `nostr:` + a 63-character npub, which is what every copy of the
+      // message carries.
+      setMentionNotice(`No room for @${label}: a mention takes 69 of the ${messageLimit.toLocaleString('en-US')} characters.`)
+      return
+    }
+    setMessage(text)
+    setCaret(nextCaret)
+    setMentionNotice('')
+    requestAnimationFrame(() => {
+      const ta = messageRef.current
+      if (ta) { ta.focus(); ta.setSelectionRange(nextCaret, nextCaret); fitMessageHeight(ta) }
+    })
+  }, [message, messageLimit])
 
   /**
    * ⚠️ ANONYMOUS AND PRIVATE ARE DIFFERENT ANSWERS TO DIFFERENT QUESTIONS
@@ -269,7 +345,8 @@ export default function MultiLegBoostForm({
     setError('')
     payStartedRef.current = true
 
-    let trimmedMessage = message.trim()
+    // ⚠️ THE EXPANDED MESSAGE, never the field (see `expandedMessage`).
+    let trimmedMessage = expandedMessage.trim()
     const senderNpub = usingProfile ? donorNpub : ''
     const allowlisted = (recipients || [])
       .filter(r => r?.address && shouldPublishMetadata(r.address))
@@ -316,6 +393,8 @@ export default function MultiLegBoostForm({
           }
           if (cancelledRef.current) return
         }
+        // Mentions are expanded BEFORE this, so the cut that makes room for
+        // the link measures the published text and keeps every mention whole.
         trimmedMessage = composeVoiceMessage(trimmedMessage, clipUrl)
       }
       sentMessageRef.current = trimmedMessage
@@ -356,6 +435,10 @@ export default function MultiLegBoostForm({
             episode: episodeMeta,
             pageUrl: SITE_URL,
             boostSession,
+            // The booster signs this note, so it tags whoever the message
+            // mentions. Read off the composed text, so a mention the voice
+            // clip's cut dropped is not tagged.
+            mentionPubkeys: mentionedPubkeys(trimmedMessage),
           })
           signedKindOne = await signKindOneShareWithUser(template)
         } catch (e) {
@@ -594,7 +677,7 @@ export default function MultiLegBoostForm({
           totalMsats: legSats * 1000,          // distribute = this leg's share
           amountTotalMsats: parentTotalSats * 1000,  // report = parent total
           boostSession: parentSession || undefined,  // reuse the parent session
-          message: sentMessageRef.current || message.trim(),
+          message: sentMessageRef.current || expandedMessage.trim(),
           donorNpub: senderNpub,
           pageUrl: SITE_URL,
           episodeMeta,
@@ -613,7 +696,7 @@ export default function MultiLegBoostForm({
       totalSats: legSats,                 // pay only this leg's share
       amountTotalSats: parentTotalSats,   // but report the parent boost total
       boostSession: parentSession || undefined,   // under the parent session
-      message: sentMessageRef.current || message.trim(),
+      message: sentMessageRef.current || expandedMessage.trim(),
       donorNpub: senderNpub,
       lnurlCache,
       wallet: wallet.getActiveWallet(),
@@ -797,24 +880,27 @@ export default function MultiLegBoostForm({
       )}
 
       <div>
-        <label className="block text-xs text-[var(--muted,#6b5a3e)] mb-1.5">Message (optional)</label>
-        <textarea
-          value={message}
-          onChange={(e) => {
-            setMessage(e.target.value)
-            const el = e.target
-            el.style.height = 'auto'
-            // Cap auto-grow at MAX_PX so long messages (e.g. naddr-interpolated
-            // boost-existing-meetup flow) scroll inside the textarea instead
-            // of pushing the modal arbitrarily tall.
-            const MAX_PX = 160
-            el.style.height = Math.min(el.scrollHeight, MAX_PX) + 'px'
-          }}
-          rows={4}
-          maxLength={allowVoice && voiceClip ? VOICE_TEXT_MAX : 10000}
-          className="w-full bg-[var(--modal-field,#fffdf7)] border border-[var(--modal-line,#d4c4a0)] rounded-lg px-3 py-2 text-sm text-[var(--ink,#2d2010)] focus:outline-none focus:border-[var(--brand,#f7931a)] focus:ring-2 focus:ring-[var(--brand-ring,rgba(247,147,26,0.35))] resize-none max-h-40 overflow-y-auto leading-relaxed"
-          placeholder={messagePlaceholder}
-        />
+        <label htmlFor="lb-boost-message" className="block text-xs text-[var(--muted,#6b5a3e)] mb-1.5">Message (optional)</label>
+        {/* `relative` is the @mention menu's anchor; the menu hangs under the
+            field and over the rows below it. */}
+        <div className="relative">
+          <textarea
+            id="lb-boost-message"
+            ref={messageRef}
+            value={message}
+            onChange={onMessageChange}
+            onClick={(e) => setCaret(e.target.selectionStart)}
+            onKeyUp={(e) => { if (/^Arrow|^Home$|^End$/.test(e.key)) setCaret(e.target.selectionStart) }}
+            rows={4}
+            maxLength={messageLimit}
+            className="block w-full bg-[var(--modal-field,#fffdf7)] border border-[var(--modal-line,#d4c4a0)] rounded-lg px-3 py-2 text-sm text-[var(--ink,#2d2010)] focus:outline-none focus:border-[var(--brand,#f7931a)] focus:ring-2 focus:ring-[var(--brand-ring,rgba(247,147,26,0.35))] resize-none max-h-40 overflow-y-auto leading-relaxed"
+            placeholder={messagePlaceholder}
+          />
+          <MentionAutocomplete textareaRef={messageRef} value={message} caret={caret} onPick={onMentionPick} isPicked={isMentionPicked} />
+        </div>
+        {/* Always rendered (empty, it takes no space) so the live region
+            exists before the notice arrives and a screen reader announces it. */}
+        <p className={`text-[10px] text-[var(--muted,#6b5a3e)] leading-snug ${mentionNotice ? 'mt-1' : ''}`} aria-live="polite">{mentionNotice}</p>
       </div>
 
       {allowVoice && (

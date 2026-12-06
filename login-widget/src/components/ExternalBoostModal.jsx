@@ -39,7 +39,7 @@
  * leg shape / skipped legs / keysend-uncertain retry rules stay independent.
  */
 
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { lockBodyScroll, unlockBodyScroll } from '../lib/scrollLock.js'
 import { useModalTransition } from '../lib/useModalTransition.js'
 import { isSafeUrl } from '../lib/utils.js'
@@ -52,6 +52,8 @@ import { setBoostModalProgressVisible } from '../lib/boostModalSignal.js'
 import { fireConfetti } from '../lib/confetti.js'
 import ConfirmLeaveOverlay from './ConfirmLeaveOverlay.jsx'
 import LoginButton from './LoginButton.jsx'
+import MentionAutocomplete from './MentionAutocomplete.jsx'
+import { createMentionMap, insertMention, mentionedPubkeys } from '../../../assets/js/mention-search.js'
 
 // ⚠️ WHAT A BOOST IS "FROM" WHEN NOBODY TYPED ANYTHING. It fills the
 // boostagram's `sender_name` only — the field a podcaster's Helipad prints —
@@ -296,6 +298,59 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
 
   const [amount, setAmount] = useState('')
   const [message, setMessage] = useState('')
+  /**
+   * @mentions (OnlyBoosts' rule, ported with their mentions 2026-12-06). The
+   * field shows `@name`; the boostagram, the LNURL comment and the note carry
+   * `nostr:npub1…`, the NIP-27 form Helipad and every Nostr client render as a
+   * mention. `mentionMapRef` holds the labels picked from the menu and
+   * `expandedMessage` is the only form of the message anything below this
+   * reads: the TLV, the note template, the presign, the repay and the counter.
+   *
+   * ⚠️ THE CAP IS MEASURED ON THE EXPANDED TEXT. MAX_MESSAGE_CHARS (200) is
+   * the boostagram's limit and a mention is 69 of it (`nostr:` + the npub),
+   * so the field's own length is not the number that matters: `onChange`
+   * refuses an edit whose expansion would not fit (a deletion is always
+   * accepted), and a pick that would not fit is declined with a line under the
+   * field, since a mention cut mid-npub names nobody. `maxLength` stays on the
+   * field as an outer bound only (the expansion is never shorter than the
+   * field), so a long paste is still trimmed to the cap as it always was.
+   *
+   * `mentionPubkeys` become `p` tags on the DONOR route only; the bot route's
+   * note is signed by the show key and the oracle refuses `p`.
+   */
+  const mentionMapRef = useRef(null)
+  if (!mentionMapRef.current) mentionMapRef.current = createMentionMap()
+  const messageRef = useRef(null)
+  const [caret, setCaret] = useState(0)
+  const [mentionNotice, setMentionNotice] = useState('')
+  const expandedMessage = useMemo(() => mentionMapRef.current.expand(message), [message])
+  const mentionPubkeys = useMemo(() => mentionedPubkeys(expandedMessage), [expandedMessage])
+  function onMessageChange(e) {
+    const next = e.target.value
+    setCaret(e.target.selectionStart)
+    if (next.length < message.length || mentionMapRef.current.expand(next).length <= MAX_MESSAGE_CHARS) {
+      setMessage(next)
+      setMentionNotice('')
+    }
+  }
+  const isMentionPicked = useCallback((label) => mentionMapRef.current.has(label), [])
+  const onMentionPick = useCallback((profile, range) => {
+    const map = mentionMapRef.current
+    const label = map.label(profile)
+    const { text, caret: nextCaret } = insertMention(message, range, label)
+    if (map.expand(text).length > MAX_MESSAGE_CHARS) {
+      // `nostr:` + a 63-character npub, which is what the wire carries.
+      setMentionNotice(`No room for @${label}: a mention takes 69 of the ${MAX_MESSAGE_CHARS} characters.`)
+      return
+    }
+    setMessage(text)
+    setCaret(nextCaret)
+    setMentionNotice('')
+    requestAnimationFrame(() => {
+      const ta = messageRef.current
+      if (ta) { ta.focus(); ta.setSelectionRange(nextCaret, nextCaret) }
+    })
+  }, [message])
   const [anonymous, setAnonymous] = useState(false)
   // The signed-out identity route: a name, or nothing. Held raw so the field
   // behaves like a field; every read of it goes through `typedName`.
@@ -591,8 +646,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
    */
   function noteTemplate(args) {
     if (donation) {
-      const { paidSats, message: msg, senderName } = args
-      return buildDonationNoteTemplate({ paidSats, message: msg, senderName })
+      const { paidSats, message: msg, senderName, mentionPubkeys: mentioned } = args
+      return buildDonationNoteTemplate({ paidSats, message: msg, senderName, mentionPubkeys: mentioned })
     }
     return buildExternalNoteTemplate(args)
   }
@@ -626,7 +681,10 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         paidSats,
         legsPaid: paidCount,
         legsTotal: activeCount,
-        message: message.trim(),
+        message: expandedMessage.trim(),
+        // ⚠️ DONOR ROUTE ONLY. The oracle refuses `p` (see mentionTags in
+        // externalBoostagram.js); on the bot route the mention is text alone.
+        mentionPubkeys: noteRoute === 'donor' ? mentionPubkeys : [],
         // ⚠️ BOT ROUTE ONLY, and it is a line of prose rather than any kind of
         // claim (D15). A donor-signed note is already from the donor, so a
         // "From" line on it would be the author naming themselves in the third
@@ -821,7 +879,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         // nothing fell short, so it must carry no shortfall line.
         legsPaid: projected,
         legsTotal: projected,
-        message: message.trim(),
+        message: expandedMessage.trim(),
+        mentionPubkeys,   // presignNote runs on the donor route alone
         senderName: '',
         showTitle: episode?.showTitle,
         episodeTitle: episode?.episodeTitle,
@@ -858,7 +917,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         recipients,
         totalWeight,
         totalSats: sats,
-        message: message.trim(),
+        message: expandedMessage.trim(),
         senderName: wireSenderName,
         senderPubkey: wireSenderPubkey,
         meta: {
@@ -919,7 +978,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
         recipients: [recipient],
         totalWeight: recipient.splitWeight || 1,
         totalSats: leg.sats || 0,
-        message: message.trim(),
+        message: expandedMessage.trim(),
         senderName: wireSenderName,
         senderPubkey: wireSenderPubkey,
         meta: {
@@ -1157,10 +1216,22 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
 
                 <div>
                   <label className="block text-xs text-[var(--muted,#6b5a3e)] mb-1.5">Message (optional)</label>
-                  <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, MAX_MESSAGE_CHARS))} rows={3} maxLength={MAX_MESSAGE_CHARS}
-                    className="w-full bg-[var(--modal-field,#fffdf7)] border border-[var(--modal-line,#d4c4a0)] rounded-lg px-3 py-2 text-sm text-[var(--ink,#2d2010)] focus:outline-none focus:border-[var(--brand,#f7931a)] focus:ring-2 focus:ring-[var(--brand-ring,rgba(247,147,26,0.35))] resize-none leading-relaxed"
-                    placeholder="Say something to the show (rides along with the boost)" />
-                  <p className="mt-1 text-[10px] text-[var(--muted,#6b5a3e)] text-right">{message.length}/{MAX_MESSAGE_CHARS}</p>
+                  {/* `relative` is the menu's anchor. The counter reads the
+                      EXPANDED length: it is the boostagram's own figure, and
+                      `@name` in the field is a 69-character URI on the wire. */}
+                  <div className="relative">
+                    <textarea ref={messageRef} value={message} onChange={onMessageChange}
+                      onClick={(e) => setCaret(e.target.selectionStart)}
+                      onKeyUp={(e) => { if (/^Arrow|^Home$|^End$/.test(e.key)) setCaret(e.target.selectionStart) }}
+                      rows={3} maxLength={MAX_MESSAGE_CHARS}
+                      className="block w-full bg-[var(--modal-field,#fffdf7)] border border-[var(--modal-line,#d4c4a0)] rounded-lg px-3 py-2 text-sm text-[var(--ink,#2d2010)] focus:outline-none focus:border-[var(--brand,#f7931a)] focus:ring-2 focus:ring-[var(--brand-ring,rgba(247,147,26,0.35))] resize-none leading-relaxed"
+                      placeholder="Say something to the show (rides along with the boost). Type @ to mention someone." />
+                    <MentionAutocomplete textareaRef={messageRef} value={message} caret={caret} onPick={onMentionPick} isPicked={isMentionPicked} />
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-3">
+                    <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice}</p>
+                    <p className="text-[10px] text-[var(--muted,#6b5a3e)] text-right shrink-0">{expandedMessage.length}/{MAX_MESSAGE_CHARS}</p>
+                  </div>
                 </div>
 
                 {/* ⚠️ THE LABEL CARRIES ITS OWN SCOPE, and a bare "Boost

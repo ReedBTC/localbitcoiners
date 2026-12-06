@@ -30,6 +30,7 @@ import { nip19 } from 'nostr-tools'
 import { NDKEvent } from '@nostr-dev-kit/ndk'
 import { getNDK, signWithTimeout } from './ndk.js'
 import { withTimeout } from './utils.js'
+import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'
 
 // ─── Recipient constants ────────────────────────────────────────────────────
 // Hardcoded lightning address for the show. No runtime kind-0 lookup —
@@ -875,7 +876,10 @@ const MAX_FOUNTAIN_URL_LEN = 256
  * ⚠️ NO `p` TAG, where the donor template carries one. The donor's note
  * mentions the show; this note IS the show, and the oracle refuses `p`
  * outright (a mention blast from an identity carrying our NIP-05 is the abuse
- * it exists to prevent).
+ * it exists to prevent). That covers the booster's @mentions too: the form
+ * hands this builder the expanded message, so a mention rides here as
+ * `nostr:npub1…` text (which the bots' `nostrify_mentions` leaves exactly as
+ * it is) and notifies nobody. Only the booster's own note tags them.
  *
  * `functions/api/sign-boost.js#validateShowBoostTemplate` restates the
  * headline, the 💰 line and the tag allowlist; `scripts/test-sign-boost.mjs`
@@ -940,7 +944,10 @@ export function buildShowSiteNoteTemplate({
     ? rawTitle.slice(0, MAX_TITLE_LEN - 1) + '…'
     : rawTitle
   const from = sanitizeShowSender(senderName) || 'A Local Bitcoiner'
-  const msg = String(message || '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').trim().slice(0, SHOW_NOTE_MAX_MESSAGE)
+  // The cut keeps a mention whole or drops it (`sliceOutsideMentions`); it is
+  // a plain slice for every message of 1500 characters or fewer, which is
+  // every message the voice clip leaves room for and all of the ledger so far.
+  const msg = sliceOutsideMentions(String(message || '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').trim(), SHOW_NOTE_MAX_MESSAGE)
   const epNum = episode?.number != null ? String(episode.number) : ''
   const episodeUrl = epNum ? `${SITE_URL}/ep${epNum.padStart(3, '0')}` : pageUrl
   // The 🔗 line is this site's /ep page, as the bot's is (since 2026-11-25,
@@ -1012,6 +1019,7 @@ export function buildEpisodeBoostShareTemplate({
   episode,        // { number, title, guid?, fountainUrl? }
   pageUrl,
   boostSession,   // same uuid as the boost receipt's d tag
+  mentionPubkeys = [],   // hex pubkeys the message @mentions (NIP-27 `p` tags)
 }) {
   const epNum = episode?.number != null ? String(episode.number) : ''
   const rawTitle = (episode?.title || '').trim()
@@ -1074,6 +1082,15 @@ export function buildEpisodeBoostShareTemplate({
   // published on the donor's behalf ever coexists with this one for the same
   // payment, this tag is the exact key the pair collapses on.
   if (boostSession) tags.push(['boost_session', String(boostSession)])
+  // NIP-27: a `p` for every person the message @mentions, so their client
+  // notifies them; last, so every tag above keeps its place. ⚠️ THIS NOTE
+  // ONLY, BECAUSE THE BOOSTER SIGNS IT. The show note carries none, and the
+  // oracle that signs it refuses `p`. Deduplicated against the show's own `p`
+  // (an @mention of the show).
+  for (const pk of Array.isArray(mentionPubkeys) ? mentionPubkeys : []) {
+    const hex = String(pk || '').toLowerCase()
+    if (/^[0-9a-f]{64}$/.test(hex) && !tags.some((t) => t[0] === 'p' && t[1] === hex)) tags.push(['p', hex])
+  }
 
   return {
     kind: 1,

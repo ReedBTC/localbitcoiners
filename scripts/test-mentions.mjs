@@ -1,0 +1,482 @@
+#!/usr/bin/env node
+/* Tests the @mention machinery: `assets/js/mention-search.js` (the pure half
+ * both boost forms share, OnlyBoosts' module ported 2026-12-06), the `p` tags
+ * the note builders owe a mention, the cuts that must never land inside one,
+ * and the wiring rules a text scan can hold.
+ *
+ * The rules worth protecting, each with a reason in the module's own header:
+ *
+ *   - EVERY COPY OF THE MESSAGE CARRIES `nostr:npub1…`, never `@npub1…` and
+ *     never the label the editor shows: the keysend TLV, the LNURL comment,
+ *     the 30078 receipts, the show note the site signs, the booster's own
+ *     note, a retry. `expand()` is the message.
+ *   - MOST FOLLOWED FIRST. Primal's order is only the tiebreak.
+ *   - AN EMAIL IS NOT A TRIGGER. `@` opens the menu only at the start of the
+ *     text or after whitespace or an opening bracket/quote.
+ *   - `@reed` MUST NOT EAT `@reedbtc`, and a label is matched whole.
+ *   - THE SHOW KEY'S NOTES CARRY NO MENTION `p` TAG. The oracle refuses one,
+ *     so the builders emit them only when asked, and the forms ask only for a
+ *     note the booster signs.
+ *   - NO CUT LANDS INSIDE A MENTION: the voice clip's room, the TLV's 200, an
+ *     LNURL `commentAllowed`, the show note's 1500. Half an npub names nobody.
+ *
+ * The codec is checked against nostr-tools' nip19 (the edge signer's copy),
+ * which is an independent implementation.
+ *
+ * Run: node scripts/test-mentions.mjs
+ */
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+import {
+  npubEncode, pubkeyFromNpub, mentionQueryAt, insertMention, mentionLabel, createMentionMap,
+  normaliseNpubs, mentionedPubkeys, rankSearchEvents, formatFollowers, matchesSpacedQuery, SEARCH_LIMIT,
+  sliceOutsideMentions,
+} from '../assets/js/mention-search.js'
+import { nip19 } from '../functions/_shared/nostr-sign.js'
+import {
+  buildExternalNoteTemplate, buildDonationNoteTemplate, buildBoostagram, buildLnurlComment, MAX_MESSAGE_CHARS,
+} from '../login-widget/src/lib/externalBoostagram.js'
+import {
+  buildShowSiteNoteTemplate, buildEpisodeBoostShareTemplate, SHOW_NOTE_MAX_MESSAGE, RECIPIENT_PUBKEY_HEX,
+} from '../login-widget/src/lib/boostagram.js'
+import { composeVoiceMessage, VOICE_TEXT_MAX } from '../login-widget/src/lib/voiceMessage.js'
+import { validateBoostTemplate, validateDonationTemplate, validateShowBoostTemplate } from '../functions/api/sign-boost.js'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const read = (f) => readFileSync(join(ROOT, f), 'utf8')
+let passed = 0
+function ok(label, fn) { fn(); passed++; console.log(`  ✓ ${label}`) }
+
+const SHOW_HEX = RECIPIENT_PUBKEY_HEX
+const SHOW_NPUB = 'npub1cvcgs83gw6pcrhvtmlf8gdqaegx93qkznwry96jteqhh2cexgkfq45rtya'
+const A_HEX = '9edbee5534cba129e9c1a89a50e2b29f5abdff9d9a6fb521e61906d477d9f18c'
+const A_NPUB = 'npub1nmd7u4f5ewsjn6wp4zd9pc4jnadtmluanfhm2g0xryrdga7e7xxq0as4ck'
+const B_HEX = '3a87a19c801d57111b0905569225d2b20b39d154fc93bef5a8f2860c409b84d9'
+const B_NPUB = npubEncode(B_HEX)
+const URI_A = `nostr:${A_NPUB}`
+const CLIP = `https://blossom.primal.net/${'ab'.repeat(32)}.mp3`
+const SESSION = '7d0f1a52-3c43-4b0e-9a55-1d1b2f0c9e11'
+const EPISODE = { number: 106, title: 'Local Bitcoiners • Ep 106 w/Someone: Somewhere', guid: 'abc-123' }
+
+/** Does `text` hold a person URI that fails to decode (a cut one)? */
+function hasBrokenMention(text) {
+  for (const m of String(text).matchAll(/nostr:((?:npub|nprofile)1[0-9a-z]*)/gi)) {
+    if (!pubkeyFromNpub(m[1])) return true
+  }
+  // A last word that is the front of a URI ("nostr:", "nostr:np") is a cut too.
+  const last = String(text).split(/\s/).pop().toLowerCase()
+  return last.length > 0 && ['nostr:npub1', 'nostr:nprofile1'].some((u) => u.startsWith(last))
+}
+
+console.log('\nbech32, both ways:')
+ok('an npub round-trips, and agrees with nostr-tools', () => {
+  assert.equal(npubEncode(A_HEX), A_NPUB)
+  assert.equal(pubkeyFromNpub(A_NPUB), A_HEX)
+  assert.equal(npubEncode(SHOW_HEX), SHOW_NPUB)
+  assert.equal(npubEncode(B_HEX), nip19.npubEncode(B_HEX))
+  for (let i = 0; i < 20; i++) {
+    const hex = Array.from({ length: 64 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('')
+    assert.equal(npubEncode(hex), nip19.npubEncode(hex), hex)
+    assert.equal(pubkeyFromNpub(nip19.npubEncode(hex)), hex)
+  }
+})
+ok('a bad checksum, a wrong length and a non-npub decode to null', () => {
+  assert.equal(pubkeyFromNpub(A_NPUB.slice(0, -1) + 'q'), null)
+  assert.equal(pubkeyFromNpub('npub1abc'), null)
+  assert.equal(pubkeyFromNpub(nip19.noteEncode(A_HEX)), null)
+  assert.equal(npubEncode('nothex'), '')
+})
+ok('an nprofile decodes to its pubkey', () => {
+  const nprofile = nip19.nprofileEncode({ pubkey: A_HEX, relays: ['wss://relay.primal.net'] })
+  assert.equal(pubkeyFromNpub(nprofile), A_HEX)
+})
+
+console.log('\nthe trigger:')
+ok('`@` at the start, after a space, after a bracket or a quote opens the menu', () => {
+  assert.deepEqual(mentionQueryAt('@re', 3), { query: 're', start: 0, end: 3 })
+  assert.deepEqual(mentionQueryAt('hi @re', 6), { query: 're', start: 3, end: 6 })
+  assert.deepEqual(mentionQueryAt('(@re', 4), { query: 're', start: 1, end: 4 })
+  assert.deepEqual(mentionQueryAt('"@re', 4), { query: 're', start: 1, end: 4 })
+  assert.deepEqual(mentionQueryAt('line\n@re', 8), { query: 're', start: 5, end: 8 })
+})
+ok('an email address is not a trigger, and neither is an `@` mid-word', () => {
+  assert.equal(mentionQueryAt('reed@nostrplebs.com', 19), null)
+  assert.equal(mentionQueryAt('lb_v4v@getalby.com', 18), null)
+  assert.equal(mentionQueryAt('foo@bar', 7), null)
+})
+ok('a bare `@` reports an empty query; the caller decides whether to search', () => {
+  assert.deepEqual(mentionQueryAt('@', 1), { query: '', start: 0, end: 1 })
+})
+ok('the lead-in runs past a space (a display name has them), to three spaces and forty characters', () => {
+  assert.deepEqual(mentionQueryAt('@rev hodl', 9), { query: 'rev hodl', start: 0, end: 9 })
+  assert.deepEqual(mentionQueryAt('@sir tj the w', 13), { query: 'sir tj the w', start: 0, end: 13 })
+  assert.equal(mentionQueryAt('@a b c d e', 10), null, 'a fourth space is prose')
+  assert.equal(mentionQueryAt('@' + 'x'.repeat(41), 42), null)
+  assert.ok(mentionQueryAt('@' + 'x'.repeat(40), 41))
+})
+ok('a space straight after the `@`, a line break and a second `@` close it', () => {
+  assert.equal(mentionQueryAt('@ foo', 5), null)
+  assert.equal(mentionQueryAt('@reed\nhi', 8), null)
+  assert.equal(mentionQueryAt('@reed@x', 7), null)
+})
+ok('a picked label, alone or followed by prose, does not re-open the menu', () => {
+  const isPicked = (l) => l === 'RevHodl' || l === 'Sir TJ'
+  assert.equal(mentionQueryAt('@RevHodl', 8, { isPicked }), null)
+  assert.equal(mentionQueryAt('@RevHodl ', 9, { isPicked }), null)
+  assert.equal(mentionQueryAt('@RevHodl great show', 19, { isPicked }), null)
+  assert.equal(mentionQueryAt('@Sir TJ rocks', 13, { isPicked }), null)
+  assert.deepEqual(mentionQueryAt('@RevHodlx', 9, { isPicked }), { query: 'RevHodlx', start: 0, end: 9 }, 'a label is matched whole')
+  assert.deepEqual(mentionQueryAt('@Sir T', 6, { isPicked }), { query: 'Sir T', start: 0, end: 6 }, 'typing toward a picked label still searches')
+  assert.deepEqual(mentionQueryAt('@RevHodl', 8), { query: 'RevHodl', start: 0, end: 8 }, 'without a map nothing is picked')
+})
+ok('a spaced query matches the letters in order with spaces ignored, on handle, display name or NIP-05', () => {
+  assert.equal(matchesSpacedQuery({ name: 'manbyt', displayName: 'Sir Double T' }, 'sir d'), true)
+  assert.equal(matchesSpacedQuery({ name: 'sirtj', displayName: '' }, 'Sir TJ'), true)
+  assert.equal(matchesSpacedQuery({ name: '', displayName: '', nip05: 'sir.tj@example.com' }, 'sir tj'), false, 'the dot is kept; only spaces are ignored')
+  assert.equal(matchesSpacedQuery({ name: 'Iris' }, 'sir t'), false)
+  assert.equal(matchesSpacedQuery({ name: 'x' }, '  '), false)
+})
+ok('the caret, not the end of the text, is what is examined', () => {
+  assert.deepEqual(mentionQueryAt('@re and more', 3), { query: 're', start: 0, end: 3 })
+  assert.deepEqual(mentionQueryAt('@re and more', 12), { query: 're and more', start: 0, end: 12 })
+  assert.equal(mentionQueryAt('@re and more and so', 19), null)
+})
+
+console.log('\nthe token:')
+ok('a pick replaces the lead-in and leaves a space to type on', () => {
+  assert.deepEqual(insertMention('hi @re', { start: 3, end: 6 }, 'RevHodl'), { text: 'hi @RevHodl ', caret: 12 })
+  assert.deepEqual(insertMention('@re there', { start: 0, end: 3 }, 'reed'), { text: '@reed there', caret: 6 })
+  assert.deepEqual(insertMention('@re, ok', { start: 0, end: 3 }, 'reed'), { text: '@reed , ok', caret: 6 })
+})
+ok('the label is the handle, then the display name, then twelve characters of npub', () => {
+  assert.equal(mentionLabel({ name: 'reed', displayName: 'Reed L', npub: A_NPUB }), 'reed')
+  assert.equal(mentionLabel({ name: '', displayName: 'Docta  Reed', npub: A_NPUB }), 'Docta Reed')
+  assert.equal(mentionLabel({ name: '', displayName: '', npub: A_NPUB }), A_NPUB.slice(0, 12))
+  assert.equal(mentionLabel({ pubkey: A_HEX }), A_NPUB.slice(0, 12))
+})
+
+console.log('\nthe map:')
+ok('a registered label expands to nostr:npub1…, whole-token only', () => {
+  const m = createMentionMap()
+  assert.equal(m.label({ name: 'reed', pubkey: A_HEX }), 'reed')
+  assert.equal(m.expand('hi @reed and @reedbtc, @reed!'), `hi ${URI_A} and @reedbtc, ${URI_A}!`)
+  assert.equal(m.expand('email me@reed.com'), 'email me@reed.com')
+})
+ok('two people with one handle get distinct labels; one person always gets the same label', () => {
+  const m = createMentionMap()
+  const a = m.label({ name: 'reed', pubkey: A_HEX })
+  const b = m.label({ name: 'reed', pubkey: B_HEX })
+  assert.equal(a, 'reed')
+  assert.equal(b, `reed_${B_NPUB.slice(5, 9)}`)
+  assert.equal(m.label({ name: 'reed', pubkey: A_HEX }), 'reed')
+  assert.equal(m.size, 2)
+  assert.equal(m.expand(`@${b} @${a}`), `nostr:${B_NPUB} ${URI_A}`)
+})
+ok('the longer label wins when one is a prefix of another', () => {
+  const m = createMentionMap()
+  m.label({ name: 'reed', pubkey: A_HEX })
+  m.label({ name: 'reedbtc', pubkey: B_HEX })
+  assert.equal(m.expand('@reedbtc @reed'), `nostr:${B_NPUB} ${URI_A}`)
+})
+ok('a label with regex characters or a space is matched literally', () => {
+  const m = createMentionMap()
+  const l = m.label({ name: 'r.e+e(d)', pubkey: A_HEX })
+  assert.equal(m.expand(`@${l} x`), `${URI_A} x`)
+  const m2 = createMentionMap()
+  const l2 = m2.label({ name: '', displayName: 'Docta Reed', pubkey: B_HEX })
+  assert.equal(m2.expand(`yo @${l2} yo`), `yo nostr:${B_NPUB} yo`)
+})
+ok('the expansion is never shorter than the field (why `maxLength` can stay as an outer bound)', () => {
+  const m = createMentionMap()
+  const long = m.label({ name: 'x'.repeat(60), pubkey: A_HEX })   // cut to 40
+  const dupe = m.label({ name: 'x'.repeat(60), pubkey: B_HEX })   // 40 + `_` + 4
+  for (const t of [`@${long}`, `@${dupe}`, `@${A_NPUB}`, A_NPUB, 'plain']) assert.ok(m.expand(t).length >= t.length, t)
+})
+
+console.log('\npasted npubs:')
+ok('`@npub1…` and a bare `npub1…` become `nostr:npub1…`; an existing URI is untouched', () => {
+  assert.equal(normaliseNpubs(`see @${A_NPUB}`), `see ${URI_A}`)
+  assert.equal(normaliseNpubs(`see ${A_NPUB}`), `see ${URI_A}`)
+  assert.equal(normaliseNpubs(`see ${URI_A}`), `see ${URI_A}`)
+  assert.equal(normaliseNpubs(`${A_NPUB}`), URI_A)
+})
+ok('an npub inside a URL, and one with a bad checksum, are left as typed', () => {
+  const url = `https://njump.me/${A_NPUB}`
+  assert.equal(normaliseNpubs(url), url)
+  const bad = `@${A_NPUB.slice(0, -1)}q`
+  assert.equal(normaliseNpubs(bad), bad)
+})
+ok('the map applies the same normalisation on its way out', () => {
+  const m = createMentionMap()
+  assert.equal(m.expand(`@${B_NPUB}`), `nostr:${B_NPUB}`)
+})
+ok('a Feature boost’s prefilled naddr is not touched', () => {
+  const naddr = nip19.naddrEncode({ kind: 31923, pubkey: A_HEX, identifier: 'meetup-1' })
+  const m = createMentionMap()
+  assert.equal(m.expand(`Featuring nostr:${naddr}`), `Featuring nostr:${naddr}`)
+  assert.equal(m.expand(`Featuring ${naddr}`), `Featuring ${naddr}`)
+})
+
+console.log('\nthe p tags a text owes:')
+ok('every valid nostr:npub / nostr:nprofile, once each, in order', () => {
+  const nprofile = nip19.nprofileEncode({ pubkey: B_HEX, relays: [] })
+  const text = `a ${URI_A} b nostr:${nprofile} c ${URI_A} d nostr:${A_NPUB.slice(0, -1)}q`
+  assert.deepEqual(mentionedPubkeys(text), [A_HEX, B_HEX])
+  assert.deepEqual(mentionedPubkeys(''), [])
+  assert.deepEqual(mentionedPubkeys(`nostr:${nip19.noteEncode(A_HEX)}`), [])
+})
+
+console.log('\nranking:')
+const k0 = (pk, meta) => ({ kind: 0, pubkey: pk, content: JSON.stringify(meta) })
+const A = 'a'.repeat(64), B = 'b'.repeat(64), C = 'c'.repeat(64), D = 'd'.repeat(64)
+ok('most followed first, Primal order among equals, no count last', () => {
+  const rows = rankSearchEvents([
+    k0(A, { name: 'a' }), k0(B, { name: 'b' }), k0(C, { name: 'c' }), k0(D, { name: 'd' }),
+    { kind: 10000133, tags: [], content: JSON.stringify({ [A]: 5, [B]: 50, [C]: 50 }) },
+  ])
+  assert.deepEqual(rows.map((r) => `${r.name}:${r.followers}`), ['b:50', 'c:50', 'a:5', 'd:null'])
+})
+ok('the per-user count shape (a `p` tag) and the nested shape are read too', () => {
+  const rows = rankSearchEvents([
+    k0(A, { name: 'a' }), k0(B, { name: 'b' }),
+    { kind: 10000133, tags: [['p', A]], content: JSON.stringify({ followers_count: 7 }) },
+    { kind: 10000133, tags: [], content: JSON.stringify({ [B]: { followers_count: 70 } }) },
+  ])
+  assert.deepEqual(rows.map((r) => `${r.name}:${r.followers}`), ['b:70', 'a:7'])
+})
+ok('a duplicate pubkey, a malformed pubkey and an unsafe picture are dropped', () => {
+  const rows = rankSearchEvents([
+    k0(A, { name: 'a', picture: 'javascript:alert(1)' }), k0(A, { name: 'a2' }), k0('nope', { name: 'x' }),
+    { kind: 10000133, tags: [], content: 'not json' },
+  ])
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].name, 'a')
+  assert.equal(rows[0].picture, null)
+  assert.equal(rows[0].npub, npubEncode(A))
+})
+ok('follower counts are shortened the way a menu row wants', () => {
+  assert.equal(formatFollowers(38), '38')
+  assert.equal(formatFollowers(2233), '2.2k')
+  assert.equal(formatFollowers(1000), '1k')
+  assert.equal(formatFollowers(1_500_000), '1.5M')
+  assert.equal(formatFollowers(null), '')
+})
+ok('the menu asks for a bounded page', () => { assert.ok(SEARCH_LIMIT >= 5 && SEARCH_LIMIT <= 10) })
+
+console.log('\nno cut lands inside a mention:')
+ok('sliceOutsideMentions keeps a mention whole or drops it, with the space before it', () => {
+  const text = `hello ${URI_A} after`
+  const at = text.indexOf('nostr:')
+  for (let n = 0; n <= text.length; n++) {
+    const cut = sliceOutsideMentions(text, n)
+    assert.ok(cut.length <= n, `n=${n}`)
+    assert.equal(hasBrokenMention(cut), false, `n=${n}: ${cut}`)
+    if (n > at && n < at + URI_A.length) assert.equal(cut, 'hello', `n=${n}`)
+  }
+  assert.equal(sliceOutsideMentions(text, at + URI_A.length), `hello ${URI_A}`)
+  assert.equal(sliceOutsideMentions(text, 1000), text)
+  assert.equal(sliceOutsideMentions('no mentions here', 5), 'no me')
+})
+ok('the voice clip’s cut never lands inside an npub, at any length of text', () => {
+  // A mention straddling every position around the room the clip leaves.
+  const room = SHOW_NOTE_MAX_MESSAGE - CLIP.length - 1
+  for (let pad = room - URI_A.length - 2; pad <= room + 2; pad++) {
+    const body = `${'x'.repeat(pad)} ${URI_A} tail`
+    const out = composeVoiceMessage(body, CLIP)
+    assert.ok(out.endsWith(`\n${CLIP}`), `pad=${pad}`)
+    assert.ok(out.length <= SHOW_NOTE_MAX_MESSAGE, `pad=${pad}`)
+    const text = out.slice(0, -(CLIP.length + 1))
+    assert.equal(hasBrokenMention(text), false, `pad=${pad}: …${text.slice(-30)}`)
+    assert.ok(text.includes(URI_A) || !text.includes('nostr:'), `pad=${pad}`)
+  }
+  // And a message that fits keeps every mention.
+  assert.equal(composeVoiceMessage(`hi ${URI_A}`, CLIP), `hi ${URI_A}\n${CLIP}`)
+  assert.equal(VOICE_TEXT_MAX + 1 + CLIP.length, SHOW_NOTE_MAX_MESSAGE)
+})
+ok('the keysend boostagram’s 200 never ends inside an npub', () => {
+  for (let pad = MAX_MESSAGE_CHARS - URI_A.length - 2; pad <= MAX_MESSAGE_CHARS + 2; pad++) {
+    const b = buildBoostagram({ legMsats: 1000, totalMsats: 1000, message: `${'y'.repeat(pad)} ${URI_A}` })
+    assert.ok(b.message.length <= MAX_MESSAGE_CHARS)
+    assert.equal(hasBrokenMention(b.message), false, `pad=${pad}`)
+  }
+})
+ok('an LNURL comment never ends inside an npub, descriptor or not', () => {
+  const message = `thanks ${URI_A} and ${'z'.repeat(40)}`
+  for (let allowed = 1; allowed <= 220; allowed++) {
+    for (const descriptorUrl of ['', 'https://boostbox.example/b/abc']) {
+      const c = buildLnurlComment({ descriptorUrl, message, commentAllowed: allowed })
+      assert.ok(c.length <= allowed, `allowed=${allowed}`)
+      assert.equal(hasBrokenMention(c), false, `allowed=${allowed}: ${c}`)
+    }
+  }
+})
+ok('the show note’s 1500 never ends inside an npub', () => {
+  for (let pad = SHOW_NOTE_MAX_MESSAGE - URI_A.length - 2; pad <= SHOW_NOTE_MAX_MESSAGE + 2; pad++) {
+    const tpl = buildShowSiteNoteTemplate({
+      paidSats: 2100, intendedSats: 2100, legsFailed: 0, message: `${'w'.repeat(pad)} ${URI_A}`, senderName: '',
+      episode: EPISODE, pageUrl: 'https://localbitcoiners.com', boostSession: SESSION,
+    })
+    const line = tpl.content.split('\n').find((l) => l.startsWith('💬 '))
+    assert.equal(hasBrokenMention(line), false, `pad=${pad}`)
+  }
+})
+
+console.log('\nthe show’s boost notes (the show and episode form):')
+ok('the show note the site signs carries the expanded mention and NO `p` tag, and the oracle signs it', () => {
+  const m = createMentionMap()
+  const label = m.label({ name: 'RevHodl', pubkey: A_HEX })
+  const message = m.expand(`Great one @${label}!`).trim()
+  const tpl = buildShowSiteNoteTemplate({
+    paidSats: 2100, intendedSats: 2100, legsFailed: 0, message, senderName: '',
+    episode: EPISODE, pageUrl: 'https://localbitcoiners.com', boostSession: SESSION,
+  })
+  assert.ok(tpl.content.split('\n').includes(`💬 Great one ${URI_A}!`))
+  assert.equal(tpl.content.includes('@RevHodl'), false, 'the label never reaches a note')
+  assert.equal(tpl.tags.some((t) => t[0] === 'p' || t[0] === 'P'), false)
+  const signed = validateShowBoostTemplate({ ...tpl, created_at: Math.floor(Date.now() / 1000) })
+  assert.equal(signed.content, tpl.content)
+})
+ok('a show note with a mention AND a voice clip still signs, the link whole and last', () => {
+  const message = composeVoiceMessage(`hi ${URI_A}`, CLIP)
+  const tpl = buildShowSiteNoteTemplate({
+    paidSats: 500, intendedSats: 500, legsFailed: 0, message, senderName: 'Sam',
+    episode: EPISODE, pageUrl: 'https://localbitcoiners.com', boostSession: SESSION,
+  })
+  assert.ok(tpl.content.includes(`💬 hi ${URI_A}\n${CLIP}\n`))
+  validateShowBoostTemplate({ ...tpl, created_at: Math.floor(Date.now() / 1000) })
+})
+ok('⚠️ and a show note carrying a `p` tag is refused, so the builder must never add one', () => {
+  const tpl = buildShowSiteNoteTemplate({
+    paidSats: 2100, intendedSats: 2100, legsFailed: 0, message: `hi ${URI_A}`, senderName: '',
+    episode: EPISODE, pageUrl: 'https://localbitcoiners.com', boostSession: SESSION,
+  })
+  assert.throws(() => validateShowBoostTemplate({ ...tpl, tags: [...tpl.tags, ['p', A_HEX]] }), /unsupported tag/)
+})
+ok('the booster’s own note tags each mentioned pubkey once, after the show’s, junk dropped', () => {
+  const tpl = buildEpisodeBoostShareTemplate({
+    amountSats: 1000, message: `hi ${URI_A} and nostr:${B_NPUB}`, episode: EPISODE,
+    pageUrl: 'https://localbitcoiners.com', boostSession: SESSION,
+    mentionPubkeys: [A_HEX.toUpperCase(), A_HEX, B_HEX, SHOW_HEX, 'junk', null],
+  })
+  assert.deepEqual(tpl.tags.filter((t) => t[0] === 'p'), [['p', SHOW_HEX], ['p', A_HEX], ['p', B_HEX]])
+  assert.ok(tpl.content.includes(`hi ${URI_A} and nostr:${B_NPUB}`))
+  assert.deepEqual(tpl.tags.at(-1), ['p', B_HEX], 'mention tags come last; every other tag keeps its place')
+})
+ok('with no mentions the booster’s note is exactly what it was', () => {
+  const args = { amountSats: 1000, message: 'hi', episode: EPISODE, pageUrl: 'https://localbitcoiners.com', boostSession: SESSION }
+  const a = buildEpisodeBoostShareTemplate(args)
+  const b = buildEpisodeBoostShareTemplate({ ...args, mentionPubkeys: [] })
+  assert.deepEqual(a.tags, b.tags)
+  assert.deepEqual(a.tags.filter((t) => t[0] === 'p'), [['p', SHOW_HEX]])
+})
+
+console.log('\nthe Podcast Boosts notes (the external form):')
+const boostArgs = { paidSats: 100, legsPaid: 1, legsTotal: 1, message: `thanks ${URI_A}`, showTitle: 'Show', podcastGuid: 'g' }
+ok('by default a boost note carries no `p` tag, so the oracle still signs it', () => {
+  const t = buildExternalNoteTemplate(boostArgs)
+  assert.equal(t.tags.filter((x) => x[0] === 'p').length, 0)
+  validateBoostTemplate(t)
+  assert.ok(t.content.includes(`💬 "thanks ${URI_A}"`))
+})
+ok('asked to, it tags each mentioned pubkey once, lowercased, dropping junk', () => {
+  const t = buildExternalNoteTemplate({ ...boostArgs, mentionPubkeys: [A_HEX.toUpperCase(), A_HEX, B_HEX, 'junk', null] })
+  assert.deepEqual(t.tags.filter((x) => x[0] === 'p'), [['p', A_HEX], ['p', B_HEX]])
+})
+ok('⚠️ and THAT note the oracle refuses: the bot route must never pass the list', () => {
+  const t = buildExternalNoteTemplate({ ...boostArgs, mentionPubkeys: [A_HEX] })
+  assert.throws(() => validateBoostTemplate(t), /unsupported tag/)
+})
+ok('the donation note behaves the same on both counts', () => {
+  const plain = buildDonationNoteTemplate({ paidSats: 2100, message: `ty ${URI_A}` })
+  assert.equal(plain.tags.filter((x) => x[0] === 'p').length, 0)
+  validateDonationTemplate(plain)
+  const tagged = buildDonationNoteTemplate({ paidSats: 2100, message: 'ty', mentionPubkeys: [B_HEX] })
+  assert.deepEqual(tagged.tags.filter((x) => x[0] === 'p'), [['p', B_HEX]])
+  assert.throws(() => validateDonationTemplate(tagged), /unsupported tag/)
+})
+
+console.log('\nwiring, by text scan:')
+const form = read('login-widget/src/components/MultiLegBoostForm.jsx')
+const ext = read('login-widget/src/components/ExternalBoostModal.jsx')
+const component = read('login-widget/src/components/MentionAutocomplete.jsx')
+const shared = read('assets/js/mention-search.js')
+ok('the show and episode form reads the EXPANDED message everywhere, and never the raw field', () => {
+  assert.ok(form.includes('let trimmedMessage = expandedMessage.trim()'))
+  assert.equal(/\bmessage\.trim\(\)/.test(form), false, 'no copy of the raw field is sent anywhere')
+  assert.equal((form.match(/message: sentMessageRef\.current \|\| expandedMessage\.trim\(\)/g) || []).length, 2, 'the retry’s presign and payment')
+  assert.equal((form.match(/message: trimmedMessage,/g) || []).length, 4, 'the presign, the donor note, the show note and the queue')
+  assert.ok(form.includes('const expandedMessage = useMemo(() => mentionMapRef.current.expand(message), [message])'))
+})
+ok('mentions are expanded BEFORE the voice clip is composed', () => {
+  const at = form.indexOf('let trimmedMessage = expandedMessage.trim()')
+  const compose = form.indexOf('trimmedMessage = composeVoiceMessage(trimmedMessage, clipUrl)')
+  const sent = form.indexOf('sentMessageRef.current = trimmedMessage')
+  assert.ok(at > 0 && compose > at && sent > compose)
+})
+ok('the limit is measured on the expansion, and a pick that would not fit is declined', () => {
+  assert.ok(form.includes('const messageLimit = allowVoice && voiceClip ? VOICE_TEXT_MAX : MESSAGE_MAX_CHARS'))
+  assert.ok(form.includes('mentionMapRef.current.expand(next).length <= messageLimit'))
+  assert.ok(form.includes('if (map.expand(text).length > messageLimit) {'))
+  assert.ok(ext.includes('mentionMapRef.current.expand(next).length <= MAX_MESSAGE_CHARS'))
+  assert.ok(ext.includes('if (map.expand(text).length > MAX_MESSAGE_CHARS) {'))
+  assert.ok(ext.includes('{expandedMessage.length}/{MAX_MESSAGE_CHARS}'), 'the counter is the wire length')
+  // `maxLength` may stay as an outer bound, and only because the expansion is
+  // never shorter than the field (held under "the map" above); the cap that
+  // matters is the onChange check on the expansion.
+  assert.equal(ext.includes('e.target.value.slice(0, MAX_MESSAGE_CHARS)'), false, 'the raw field is no longer what is capped')
+})
+ok('only the booster’s own note gets the mention `p` tags; the show note gets none', () => {
+  const donor = form.slice(form.indexOf('buildEpisodeBoostShareTemplate({'), form.indexOf('signedKindOne = await signKindOneShareWithUser'))
+  assert.ok(donor.includes('mentionPubkeys: mentionedPubkeys(trimmedMessage)'))
+  const show = form.slice(form.indexOf('buildShowSiteNoteTemplate({'), form.indexOf('return signKindOneWithSite(template)'))
+  assert.ok(show.length > 0 && !show.includes('mentionPubkeys'), 'the show key never tags a mention')
+  const builder = read('login-widget/src/lib/boostagram.js')
+  const fn = builder.slice(builder.indexOf('export function buildShowSiteNoteTemplate'), builder.indexOf('export const SHOW_SENDER_NAME_CHARS'))
+  assert.equal(/\['p'/.test(fn), false)
+})
+ok('the Podcast Boosts form reads the expansion everywhere and tags on the donor route only', () => {
+  assert.equal((ext.match(/message: expandedMessage\.trim\(\)/g) || []).length, 4, 'the note, the presign, the payment and the repay')
+  assert.equal(/\bmessage\.trim\(\)/.test(ext), false)
+  assert.ok(ext.includes("mentionPubkeys: noteRoute === 'donor' ? mentionPubkeys : []"))
+  const presign = ext.slice(ext.indexOf('async function presignNote'), ext.indexOf('async function startPay'))
+  assert.ok(presign.includes("if (noteRoute !== 'donor') return") && presign.includes('mentionPubkeys,'))
+})
+ok('the oracle’s allowlists still refuse `p` on every family', () => {
+  const oracle = read('functions/api/sign-boost.js')
+  for (const name of ['ALLOWED_TAGS', 'SHOW_ALLOWED_TAGS', 'DONATION_ALLOWED_TAGS']) {
+    const m = oracle.match(new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]\\)`))
+    assert.ok(m, name)
+    assert.equal(/'p'|'P'/.test(m[1]), false, `${name} admits p`)
+  }
+})
+ok('both forms hand the trigger their own map, so a made mention does not re-open the menu', () => {
+  assert.ok(component.includes('mentionQueryAt(value, caret, { isPicked })'))
+  for (const src of [form, ext]) {
+    assert.ok(src.includes('isPicked={isMentionPicked}'))
+    assert.ok(src.includes('const isMentionPicked = useCallback((label) => mentionMapRef.current.has(label), [])'))
+  }
+})
+ok('a spaced query goes to Primal spaceless and wider, and is narrowed here', () => {
+  const fn = shared.slice(shared.indexOf('export async function searchUsers'), shared.indexOf('const squash'))
+  assert.ok(fn.includes("query: spaced ? q.replace(/\\s+/g, '') : q"), 'Primal answers a spaced query with nothing (measured 2026-10-03)')
+  assert.ok(fn.includes('Math.max(limit, SPACED_FETCH_LIMIT)'))
+  assert.ok(fn.includes('rows.filter((r) => matchesSpacedQuery(r, q))'))
+})
+ok('the shared module is imported from the one file and imports nothing', () => {
+  for (const src of [component, form, ext]) assert.ok(src.includes("from '../../../assets/js/mention-search.js'"))
+  for (const f of ['boostagram.js', 'externalBoostagram.js', 'voiceMessage.js']) {
+    assert.ok(read(`login-widget/src/lib/${f}`).includes("import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'"), f)
+  }
+  assert.equal(/^\s*import\s/m.test(shared), false, 'mention-search.js imports nothing')
+  assert.equal(shared.includes('emoticonAt'), false, 'the smiley swap was not asked for here')
+})
+ok('the built widget carries the menu', () => {
+  // Not `user_search`: the meetup search (primalSearch.js) already sends it.
+  const bundle = read('assets/widgets/login-widget.js')
+  assert.ok(bundle.includes('People to mention') && bundle.includes('Primal connect timed out'),
+    'rebuild the widget: cd login-widget && npm run build')
+})
+
+console.log(`\n${passed} checks passed`)
