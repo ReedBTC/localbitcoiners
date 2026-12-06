@@ -46,11 +46,11 @@ import { pickedGif } from '../lib/gif.js'
  */
 // What boosters here actually say, by how many different people said it (the
 // ledger's 845 boost and zap messages, 2026-12-06): thanks 35, great episode /
-// rip 27, 🫡 and "Onward 🫡" 25, love 25, ⚡ and zap 23, cheers 12, LFG 10,
-// bullish 6. Each word is the search that finds that feeling ("great episode"
-// and "onward" find nothing useful; "great job" and "salute" do). The first
-// runs when the picker opens.
-export const GIF_STARTERS = ['thank you', 'great job', 'salute', 'love', 'zap', 'cheers', 'lfg', 'bullish']
+// rip 27, 🫡 and "Onward 🫡" 25, ⚡ and zap 23, cheers 12, LFG 10, bullish 6;
+// "gang gang" in place of love (25) is Reed's pick. Each word is the search
+// that finds that feeling ("great episode" and "onward" find nothing useful;
+// "great job" and "salute" do). The first runs when the picker opens.
+export const GIF_STARTERS = ['thank you', 'great job', 'salute', 'gang gang', 'zap', 'cheers', 'lfg', 'bullish']
 const SKELETON_RATIOS = [1.3, 1, 1.78, 0.8, 1.5, 1, 1.2, 1.6]
 const TYPING_PAUSE_MS = 300
 

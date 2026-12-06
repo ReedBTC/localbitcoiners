@@ -309,7 +309,8 @@
 // the text is measured, the boost's identity controls lock during the press.
 // lb-v115 (2026-12-06): the GIF picker's starter words are what boosters here
 // actually say (thank you, great job, salute, love, zap, cheers, lfg, bullish).
-const VERSION = 'lb-v115';
+// lb-v116 (2026-12-06): "gang gang" replaces love among them (Reed).
+const VERSION = 'lb-v116';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;
