@@ -312,7 +312,9 @@
 // lb-v116 (2026-12-06): "gang gang" replaces love among them (Reed).
 // lb-v117 (2026-12-06): six of them, so the row needs no scrolling: great show,
 // gang gang, zap, cheers, lfg, bullish.
-const VERSION = 'lb-v117';
+// lb-v118 (2026-12-06): Reed's five (great show, gang gang, boost, bullish,
+// lfg) and tighter chips, so the row fits a 375px phone.
+const VERSION = 'lb-v118';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

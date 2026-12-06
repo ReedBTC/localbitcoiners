@@ -44,12 +44,13 @@ import { pickedGif } from '../lib/gif.js'
  * grid cannot disagree: `want` is what was asked for, `onShow` what the grid
  * is showing.
  */
-// What boosters here actually say, by how many different people said it (the
-// ledger's 845 boost and zap messages, 2026-12-06): great episode / rip 27,
-// ⚡ and zap 23, cheers 12, LFG 10, bullish 6; "gang gang" is Reed's pick.
-// Six, so the row fits the boost modal without scrolling (Reed: "I don't
-// like that you have to scroll"). The first runs when the picker opens.
-export const GIF_STARTERS = ['great show', 'gang gang', 'zap', 'cheers', 'lfg', 'bullish']
+// Reed's five, in his order (2026-12-06), from what boosters here actually
+// say: "great episode" / "great rip" (27 people in the ledger's 845 boost and
+// zap messages), LFG (10), bullish (6), "gang gang" and the boost itself.
+// Five, with the chips' tighter padding and gap, so the row fits the boost
+// modal on a 375px phone without scrolling (they need 312px; 317px there).
+// Reed: "I don't like that you have to scroll." The first runs on opening.
+export const GIF_STARTERS = ['great show', 'gang gang', 'boost', 'bullish', 'lfg']
 const SKELETON_RATIOS = [1.3, 1, 1.78, 0.8, 1.5, 1, 1.2, 1.6]
 const TYPING_PAUSE_MS = 300
 
@@ -254,10 +255,10 @@ export default function GifPicker({ onPick, onClose }) {
           <button type="button" onClick={() => onClose?.()}
             className="shrink-0 px-2 py-2 text-sm text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] transition-colors">Cancel</button>
         </div>
-        <div className="flex gap-1.5 overflow-x-auto py-0.5" role="group" aria-label="Try">
+        <div className="flex gap-1 overflow-x-auto py-0.5" role="group" aria-label="Try">
           {GIF_STARTERS.map((word) => (
             <button key={word} type="button" onClick={() => onChip(word)} aria-pressed={word === pressed}
-              className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full border text-xs transition-colors ${word === pressed
+              className={`shrink-0 whitespace-nowrap px-2 py-1 rounded-full border text-xs transition-colors ${word === pressed
                 ? 'border-[var(--brand,#f7931a)] bg-[var(--brand-tint,rgba(247,147,26,0.14))] text-[var(--ink,#2d2010)]'
                 : 'border-[var(--modal-line,#d4c4a0)] text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)]'}`}>{word}</button>
           ))}
