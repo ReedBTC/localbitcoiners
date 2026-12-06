@@ -12,6 +12,12 @@
   background: var(--navy);
   box-shadow: 0 2px 12px rgba(0,0,0,0.25);
 }
+/* A widget modal is open (the widget's scrollLock.js sets the mark): the bar
+ * goes under the modal's scrim, which is 70, and stays over the page's own
+ * sticky bars (60 and under). Without it the bar covers the top of the card
+ * whenever the page is at its top, and on a phone that is the modal's title,
+ * its close ✕ and the GIF picker's search field. OnlyBoosts' rule. */
+html[data-lb-modal-open] #top-nav { z-index: 65; }
 .nav-inner {
   max-width: 1240px; /* OnlyBoosts' bar width, over the 72rem page track */
   margin: 0 auto;

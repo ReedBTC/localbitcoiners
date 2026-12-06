@@ -43,6 +43,10 @@ const TARGETS = [
   // The show and episode form: its body grew the @mention bindings, which
   // read the voice clip's state (2026-12-06).
   ['login-widget/src/components/MultiLegBoostForm.jsx', 'export default function MultiLegBoostForm'],
+  // Not in flight, but mounted inside the same root with a typed message, an
+  // amount and maybe a voice clip behind it: a crash here loses the form
+  // (OnlyBoosts' addition with the GIF picker, ported 2026-12-06).
+  ['login-widget/src/components/GifPicker.jsx', 'export default function GifPicker'],
 ]
 
 let passed = 0
@@ -201,7 +205,7 @@ console.log('\nThe themed classes emit real CSS:')
     'ExternalBoostModal', 'WalletConnectModal', 'LoginModal', 'LoginScreen', 'BoostModal',
     'MultiLegBoostForm', 'BugReportModal', 'ConfirmLeaveOverlay', 'ModalErrorBoundary',
     'IdentityDropdown', 'BoostProgressView', 'BoostExpectations', 'ToastHost', 'LoginButton',
-    'MentionAutocomplete',
+    'MentionAutocomplete', 'GifPicker', 'EpisodeBoostModal',
   ]
   const offenders = []
   for (const name of styled) {

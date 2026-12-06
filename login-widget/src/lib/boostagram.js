@@ -944,9 +944,12 @@ export function buildShowSiteNoteTemplate({
     ? rawTitle.slice(0, MAX_TITLE_LEN - 1) + '…'
     : rawTitle
   const from = sanitizeShowSender(senderName) || 'A Local Bitcoiner'
-  // The cut keeps a mention whole or drops it (`sliceOutsideMentions`); it is
-  // a plain slice for every message of 1500 characters or fewer, which is
-  // every message the voice clip leaves room for and all of the ledger so far.
+  // The cut keeps a mention or a link (a picked GIF's, a voice clip's) whole
+  // or drops it (`sliceOutsideMentions`); it is a plain slice for every
+  // message of 1500 characters or fewer, which is every message the voice
+  // clip leaves room for and all of the ledger so far. A GIF rides here as
+  // the message's own line, so the 💬 line is followed by its link exactly as
+  // the bots print the same message.
   const msg = sliceOutsideMentions(String(message || '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').trim(), SHOW_NOTE_MAX_MESSAGE)
   const epNum = episode?.number != null ? String(episode.number) : ''
   const episodeUrl = epNum ? `${SITE_URL}/ep${epNum.padStart(3, '0')}` : pageUrl

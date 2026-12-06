@@ -4,7 +4,8 @@
  * Reed's ask of 2026-12-06: "@RevHodl" in a boost message looks the person up
  * and tags them, as it does there. Two changes from their copy: the smiley
  * swap is left out (not asked for here), and `sliceOutsideMentions` is added
- * for the cuts this site makes after the field (see its comment).
+ * for the cuts this site makes after the field (see its comment; since the
+ * GIF picker of 2026-12-06 it keeps a link whole too).
  *
  * ⚠️ IT IMPORTS NOTHING. The login widget imports it by relative path
  * (`../../../assets/js/mention-search.js`) and Vite inlines it into the
@@ -363,7 +364,8 @@ export function mentionedPubkeys(text) {
   return out
 }
 
-/** The first `max` characters of `text`, never ending inside a person URI.
+/** The first `max` characters of `text`, never ending inside a person URI
+ *  or a link.
  *
  *  ⚠️ A MENTION CUT MID-NPUB NAMES NOBODY, AND NOTHING SAYS SO: the note still
  *  publishes and the URI simply fails its checksum in every client. So where
@@ -371,22 +373,36 @@ export function mentionedPubkeys(text) {
  *  URI is dropped from its first character, with whatever followed it and
  *  the whitespace before it.
  *
+ *  ⚠️ AND A LINK CUT PART WAY IS A DEAD ONE (2026-12-06, with the GIF picker;
+ *  the rule is OnlyBoosts' `sliceWholeUrls`). A picked GIF rides as a line of
+ *  the message, so a cut that reached it would hand the podcaster, Helipad or
+ *  a Nostr client a broken address that still looks like one. An `http(s)://`
+ *  link the limit would land inside is dropped the same way, from its first
+ *  character; a link that ends exactly at the limit is kept.
+ *
  *  Local Bitcoiners' own addition. OnlyBoosts measures one byte cap on the
  *  expanded text in the field and needs no cut after it; here a message the
  *  field allowed is still cut later in four places (the voice clip's link
  *  taking its room, the keysend boostagram's 200 characters, an LNURL
  *  recipient's `commentAllowed`, the site-signed show note's 1500), and each
  *  of those cuts goes through this. */
+const LINK_RE = /https?:\/\/\S+/gi
 export function sliceOutsideMentions(text, max) {
   const s = String(text || '')
   const n = Math.max(0, Math.floor(Number(max) || 0))
   if (s.length <= n) return s
-  const re = new RegExp(NOSTR_PERSON_RE.source, 'gi')
-  let m
-  while ((m = re.exec(s)) && m.index < n) {
-    if (m.index + m[0].length > n) return s.slice(0, m.index).trimEnd()
+  // The earliest start of anything the limit lands inside. A mention inside a
+  // link (`https://…/nostr:npub1…`) can straddle the limit only when the link
+  // does too, and the link starts first, so the minimum covers both.
+  let cut = n
+  for (const source of [NOSTR_PERSON_RE.source, LINK_RE.source]) {
+    const re = new RegExp(source, 'gi')
+    let m
+    while ((m = re.exec(s)) && m.index < n) {
+      if (m.index + m[0].length > n) { cut = Math.min(cut, m.index); break }
+    }
   }
-  return s.slice(0, n)
+  return cut < n ? s.slice(0, cut).trimEnd() : s.slice(0, n)
 }
 
 // ── bech32, both ways, for npub and nprofile ────────────────────────────────

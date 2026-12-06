@@ -24,7 +24,8 @@
  *     close doesn't queue a boost the user already aborted.
  */
 
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react'
+import { createPortal } from 'react-dom'
 import { isSafeUrl } from '../lib/utils.js'
 import {
   SITE_URL,
@@ -49,6 +50,8 @@ import { uploadBlob } from '../lib/blossom.js'
 import { composeVoiceMessage, voiceClipHash, voiceFilename, VOICE_TEXT_MAX } from '../lib/voiceMessage.js'
 import MentionAutocomplete from './MentionAutocomplete.jsx'
 import { createMentionMap, insertMention, mentionedPubkeys } from '../../../assets/js/mention-search.js'
+import GifPicker from './GifPicker.jsx'
+import { withGif } from '../lib/gif.js'
 
 const MIN_SATS = 100
 const MAX_SATS = 5_000_000
@@ -99,6 +102,15 @@ export default function MultiLegBoostForm({
   // The voice message (components/VoiceRecorder.jsx). Show and episode boosts
   // only (Reed, 2026-11-28): the Feature boost leaves it off.
   allowVoice = false,
+  // The GIF picker (components/GifPicker.jsx, 2026-12-06), on the same boosts
+  // as the voice message. It lies over the wrapper's whole card, which this
+  // form cannot reach from inside the card's scrolling body: `overlayHost` is
+  // that card's element (the picker is portalled into it) and
+  // `onOverlayChange(open)` tells the wrapper to make its header and body
+  // `inert` while the picker is open. Without a host there is no button.
+  allowGif = false,
+  overlayHost = null,
+  onOverlayChange,
 }) {
   // Cancellation flag for the presign step. Set true when the form's
   // parent begins to close so a slow signer prompt that resolves after
@@ -182,14 +194,35 @@ export default function MultiLegBoostForm({
   const messageRef = useRef(null)
   const [caret, setCaret] = useState(0)
   const [mentionNotice, setMentionNotice] = useState('')
-  const expandedMessage = useMemo(() => mentionMapRef.current.expand(message), [message])
+  /**
+   * The GIF picked for this boost (`GifPicker.jsx`, OnlyBoosts' feature,
+   * ported 2026-12-06), or null.
+   *
+   * ⚠️ IT IS PART OF THE MESSAGE, NOT A FIELD BESIDE IT. `withGif` puts its
+   * link on a line of its own after the expanded words, and that one string is
+   * `expandedMessage`, so the TLV, the receipts, the show note, the donor's
+   * note and a retry carry it with no change of their own. The voice clip's
+   * link is composed after it at the press (words, GIF, clip). The link counts
+   * toward `messageLimit` like every other character: a pick that does not
+   * fit is declined with a line under the field, and an edit or a mention
+   * that would push the whole past the limit is refused as before. The object
+   * itself is kept only for the preview under the field; no `imeta` is
+   * written anywhere.
+   */
+  const [gif, setGif] = useState(null)
+  const [gifOpen, setGifOpen] = useState(false)
+  const gifButtonRef = useRef(null)
+  const expandedMessage = useMemo(() => withGif(mentionMapRef.current.expand(message), gif?.url), [message, gif])
   const messageLimit = allowVoice && voiceClip ? VOICE_TEXT_MAX : MESSAGE_MAX_CHARS
+  // What the link costs out of the limit: its own characters, and the line
+  // break when there are words above it.
+  const gifChars = gif ? expandedMessage.length - withGif(mentionMapRef.current.expand(message), '').length : 0
   function onMessageChange(e) {
     const next = e.target.value
     setCaret(e.target.selectionStart)
     // A deletion is always accepted, so a text already over the limit (a clip
     // attached after it was written) can still be shortened.
-    if (next.length < message.length || mentionMapRef.current.expand(next).length <= messageLimit) {
+    if (next.length < message.length || withGif(mentionMapRef.current.expand(next), gif?.url).length <= messageLimit) {
       setMessage(next)
       setMentionNotice('')
       fitMessageHeight(e.target)
@@ -200,7 +233,7 @@ export default function MultiLegBoostForm({
     const map = mentionMapRef.current
     const label = map.label(profile)
     const { text, caret: nextCaret } = insertMention(message, range, label)
-    if (map.expand(text).length > messageLimit) {
+    if (withGif(map.expand(text), gif?.url).length > messageLimit) {
       // `nostr:` + a 63-character npub, which is what every copy of the
       // message carries.
       setMentionNotice(`No room for @${label}: a mention takes 69 of the ${messageLimit.toLocaleString('en-US')} characters.`)
@@ -213,7 +246,24 @@ export default function MultiLegBoostForm({
       const ta = messageRef.current
       if (ta) { ta.focus(); ta.setSelectionRange(nextCaret, nextCaret); fitMessageHeight(ta) }
     })
-  }, [message, messageLimit])
+  }, [message, messageLimit, gif])
+  // Focus goes back to the button the picker was opened from, on a pick and
+  // on a cancel alike; the form under the picker is inert until then.
+  function closeGifPicker() {
+    setGifOpen(false)
+    requestAnimationFrame(() => gifButtonRef.current?.focus())
+  }
+  function onGifPick(picked) {
+    const words = mentionMapRef.current.expand(message)
+    const whole = withGif(words, picked.url).length
+    if (whole > messageLimit) {
+      setMentionNotice(`No room for that GIF: its link takes ${whole - withGif(words, '').length} of the ${messageLimit.toLocaleString('en-US')} characters. Shorten the message and pick it again.`)
+    } else {
+      setGif(picked)
+      setMentionNotice('')
+    }
+    closeGifPicker()
+  }
 
   /**
    * ⚠️ ANONYMOUS AND PRIVATE ARE DIFFERENT ANSWERS TO DIFFERENT QUESTIONS
@@ -327,6 +377,19 @@ export default function MultiLegBoostForm({
     setBoostModalProgressVisible(progressVisible)
     return () => setBoostModalProgressVisible(false)
   }, [progressVisible])
+
+  // The GIF picker belongs to the form and to nothing after it: once a
+  // payment starts the message is spent, and the card must never sit inert
+  // under it. The wrapper hears every change, and `false` on the way out.
+  // ⚠️ A LAYOUT EFFECT, NOT A PASSIVE ONE. The wrapper's `inert` has to be
+  // off before the frame in which `closeGifPicker` hands focus back to the
+  // GIF button; a passive effect runs after that frame, the focus lands on an
+  // inert button and is lost to <body> (seen in a headless browser).
+  const pickingGif = allowGif && !!overlayHost && gifOpen && phase === 'form'
+  useLayoutEffect(() => {
+    onOverlayChange?.(pickingGif)
+  }, [pickingGif, onOverlayChange])
+  useLayoutEffect(() => () => onOverlayChange?.(false), [onOverlayChange])
 
   const allowlistedCount = (splitsBundle?.recipients || [])
     .filter(r => r?.address && shouldPublishMetadata(r.address))
@@ -898,9 +961,33 @@ export default function MultiLegBoostForm({
           />
           <MentionAutocomplete textareaRef={messageRef} value={message} caret={caret} onPick={onMentionPick} isPicked={isMentionPicked} />
         </div>
-        {/* Always rendered (empty, it takes no space) so the live region
-            exists before the notice arrives and a screen reader announces it. */}
-        <p className={`text-[10px] text-[var(--muted,#6b5a3e)] leading-snug ${mentionNotice ? 'mt-1' : ''}`} aria-live="polite">{mentionNotice}</p>
+        {/* The notice is always rendered (empty, it takes no space) so the
+            live region exists before the notice arrives and a screen reader
+            announces it. The GIF button sits beside it, OnlyBoosts' place. */}
+        {allowGif && overlayHost ? (
+          <div className="mt-1 flex items-baseline gap-2">
+            <button ref={gifButtonRef} type="button" onClick={() => setGifOpen(true)} disabled={!!prepareLabel}
+              aria-label={gif ? 'Change the GIF' : 'Add a GIF'}
+              className="shrink-0 px-2 py-0.5 rounded-md border border-[var(--modal-line,#d4c4a0)] text-[11px] font-semibold tracking-wide text-[var(--muted,#6b5a3e)] hover:text-[var(--ink,#2d2010)] hover:border-[var(--brand,#f7931a)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors">GIF</button>
+            <p className="min-w-0 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug" aria-live="polite">{mentionNotice}</p>
+          </div>
+        ) : (
+          <p className={`text-[10px] text-[var(--muted,#6b5a3e)] leading-snug ${mentionNotice ? 'mt-1' : ''}`} aria-live="polite">{mentionNotice}</p>
+        )}
+        {/* One animated <img>, the small preview and never the original file
+            (often megabytes). The grid's rule against animated images is
+            about hundreds of them. */}
+        {gif && (
+          <div className="mt-2 flex items-center gap-3">
+            <img src={gif.animated || gif.still || gif.url} alt={gif.title || 'The GIF you picked'}
+              className="h-20 w-auto max-w-[9rem] rounded-lg object-cover bg-[var(--modal-inset,#f1e8d2)]" />
+            <div className="min-w-0 text-[11px] text-[var(--muted,#6b5a3e)] leading-snug">
+              <p>The GIF is sent as a link on its own line after your words, and takes {gifChars} of the {messageLimit.toLocaleString('en-US')} characters.</p>
+              <button type="button" onClick={() => { setGif(null); setMentionNotice('') }} disabled={!!prepareLabel}
+                className="mt-1 underline text-[var(--brand-d,#d97b0e)] hover:text-[var(--ink,#2d2010)] disabled:opacity-40">Remove the GIF</button>
+            </div>
+          </div>
+        )}
       </div>
 
       {allowVoice && (
@@ -953,6 +1040,13 @@ export default function MultiLegBoostForm({
         </svg>
         {prepareLabel ? 'Preparing boost…' : buttonLabel}
       </button>
+
+      {/* ⚠️ PORTALLED INTO THE WRAPPER'S CARD, NOT RENDERED HERE. This form
+          lives inside the card's scrolling body, which the wrapper makes
+          `inert` while the picker is open; a picker inside it would be inert
+          too. The card is already inside `.lb-w` and the modal's stacking,
+          so this is not a page-level portal and needs no wrapper of its own. */}
+      {pickingGif && createPortal(<GifPicker onPick={onGifPick} onClose={closeGifPicker} />, overlayHost)}
     </>
   )
 }
