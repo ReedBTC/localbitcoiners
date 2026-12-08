@@ -710,6 +710,105 @@ def test_page_boost_unverified():
           'if info["source"] == "fountain_boost" and info.get("feed_unverified"):' in src)
 
 
+
+def test_castamatic_item_gate():
+    """Castamatic's JSON names the item, never the feed. The 2026-12-08
+    misfile: HeyCitizen's 3,333-sat boost of Chad and Reeds' "016. vibing it
+    into the site" sat out the 24 h unverified hold and was published as LB
+    (and linked /ep016 off its "016." title). The LB feed lists every guid we
+    have, so an item guid it does not list is held and looked up again each
+    run, and refused once it is a day old; the title never places it."""
+    print("Castamatic item gate")
+    from datetime import datetime, timedelta, timezone
+    real_get = bf.requests.get
+    lb_guid = "a11cec13-2057-4664-8c8a-dd0a4ad0834d"
+
+    def stamp(hours_ago):
+        t = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+        return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def tx(hours_ago):
+        return {"type": "incoming", "state": "settled", "appId": 4, "amount": 1_100_000,
+                "description": "rss::payment::boost https://castamatic.com/boost/BD20D940 msg",
+                "paymentHash": "00230fbe" + "0" * 56, "settledAt": stamp(hours_ago)}
+
+    class _Json(_Resp):
+        def __init__(self, data):
+            super().__init__("")
+            self._data = data
+        def json(self):
+            return self._data
+
+    def lb_cache(feed_read=True):
+        cache = _offline_cache()
+        if feed_read:
+            cache["guid_to_fountain"] = {lb_guid: {"guid": lb_guid, "fountain_id": None,
+                                                   "guests": [], "episode_number": "039"}}
+        else:
+            cache["rss_index_failed"] = True
+        return cache
+
+    def boost(**extra):
+        data = {"app_name": "Castamatic", "item_guid": "fa6bff58-a21d-46d2-b8a2-1e949901eab0",
+                "sender_name": "HeyCitizen", "item_title": "016. vibing it into the site",
+                "value_msat_total": 3_333_000}
+        data.update(extra)
+        bf.requests.get = lambda u, **kw: _Json(data)
+
+    try:
+        boost()
+        info = bf.classify_lb_tx(tx(0.1), lb_cache())
+        check("the real boost, minutes old: held, not booked and not refused",
+              bool(info) and info["item_unplaced"] is True)
+        info = bf.classify_lb_tx(tx(23.9), lb_cache())
+        check("…still held just short of a day", bool(info) and info["item_unplaced"] is True)
+        cache = lb_cache()
+        check("…refused once a day old and the feed still lacks it",
+              bf.classify_lb_tx(tx(24.1), cache) is None
+              and bf.refused_this_run(cache, tx(0)["paymentHash"]))
+
+        for label, extra in (
+                ("an \"Ep. N\" title does not place it",
+                 {"item_title": "Bitcoin Is For Everyone | Ep. 039"}),
+                ("a \"001.\" title does not place it", {"item_title": "001. Pilot"}),
+                ("nor does a feed field naming us", {"feed_title": "Local Bitcoiners"})):
+            boost(**extra)
+            info = bf.classify_lb_tx(tx(1), lb_cache())
+            check(label + " (held)", bool(info) and info["item_unplaced"] is True)
+            check(label + " (refused at a day)", bf.classify_lb_tx(tx(25), lb_cache()) is None)
+
+        boost()
+        info = bf.classify_lb_tx(tx(30), lb_cache(feed_read=False))
+        check("LB feed unreadable: held however old, nothing refused",
+              bool(info) and info["item_unplaced"] is True)
+
+        boost(item_guid=lb_guid)
+        info = bf.classify_lb_tx(tx(30), lb_cache())
+        check("an item the LB feed lists → ours, not held",
+              bool(info) and info["item_unplaced"] is False and info["feed_unverified"] is False)
+
+        boost(item_guid="")
+        info = bf.classify_lb_tx(tx(1), lb_cache())
+        check("no item guid at all → the old unverified path, not this one",
+              bool(info) and info["item_unplaced"] is False)
+    finally:
+        bf.requests.get = real_get
+
+    import importlib.util
+    here = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "satslog_for_gate", here / "sats-log" / "local_bitcoiners_satslog.py")
+    sl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sl)
+    check("sats-log holds an unplaced item with no deadline of its own",
+          sl.hold_reason({"item_unplaced": True}, stamp(48)) is not None)
+    bot = (here / "boost-publisher" / "local_bitcoiners_boostbot.py").read_text()
+    check("the boost bot holds an unplaced item before deciding anything",
+          0 < bot.index('info.get("item_unplaced")') < bot.index("share_note_verdict(info, cache, age)"))
+    old = (here / "boost-publisher" / "local_bitcoiners_boosts.py").read_text()
+    check("so does the old publisher (the rollback)",
+          'if info.get("item_unplaced"):' in old)
+
 # ── the payment descriptor (x-rss-payment) ──────────────────────────────────
 CR_FEED_GUID = "7c6f7875-2b73-491e-b32c-e2c8d6e91d53"      # Chad and Reeds Podcast
 EP39_GUID = "a11cec13-2057-4664-8c8a-dd0a4ad0834d"
@@ -946,7 +1045,8 @@ def main():
               test_boost_session, test_podhome_move,
               test_episode_page_link, test_keysend_episode_id_map,
               test_no_id_keysend_publishes, test_retry_later,
-              test_refusal_is_final, test_page_boost_unverified):
+              test_refusal_is_final, test_page_boost_unverified,
+              test_castamatic_item_gate):
         t()
         print()
     if FAILURES:

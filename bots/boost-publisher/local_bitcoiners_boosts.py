@@ -363,6 +363,14 @@ def main():
         # booked at once until 2026-12-03). Bounded at 24h so a page that
         # never loads (deleted episode) can't block the queue forever; past
         # that it publishes with the [review] line still in the log.
+        # A Castamatic item the LB feed does not list (yet) waits with no
+        # deadline here; the classifier refuses it once it is a day old.
+        if info.get("item_unplaced"):
+            ph = info.get("payment_hash", "")
+            print(f"[defer] Castamatic boost {ph[:12]}... — episode not in the LB feed yet. "
+                  f"Holding this boost and the rest of this batch for the next poll.")
+            break
+
         if info["source"] == "fountain_boost" and info.get("feed_unverified"):
             settled_iso = tx.get("settledAt", "") or ""
             try:

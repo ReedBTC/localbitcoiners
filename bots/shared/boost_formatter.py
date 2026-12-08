@@ -2303,6 +2303,29 @@ def _classify_castamatic_boost(tx, parsed, payment_hash, settled_at, our_msats, 
     fountain_id = rss_entry.get("fountain_id")
     guests      = rss_entry.get("guests", [])
 
+    # The item guid decides. The LB feed lists every episode we have ever
+    # published (all 39 guids on the wall's notes were in it on 2026-12-08), so
+    # an item guid the feed does not list is another show's episode, whatever
+    # its title says. A Chad and Reeds boost of "016. vibing it into the site"
+    # sat out the 24 h unverified hold and went out as LB that day. Not found
+    # is not refused at once: a feed copy that predates a new episode, or a
+    # feed that did not load, looks the same, so the boost is held
+    # (`item_unplaced`; both bots hold it with no deadline of their own) and
+    # looked up again every run. It is refused once it is
+    # FEED_UNVERIFIED_HOLD_SEC old and a feed that was read still lacks it;
+    # while the feed cannot be read nothing is decided either way.
+    item_unplaced = bool(item_guid) and not rss_entry
+    if (item_unplaced and not cache.get("rss_index_failed")
+            and tx_age_sec(settled_at) >= FEED_UNVERIFIED_HOLD_SEC):
+        print(f"  [skip] Castamatic boost {payment_hash[:12]}… not Local Bitcoiners "
+              f"(item {item_guid} not in the LB feed after a day, title {item_title!r})")
+        record_unrouted(cache, tx, "castamatic", "item is not in the LB feed",
+                        feed_meta=_cm_meta)
+        return None
+    if item_unplaced:
+        print(f"  [hold] Castamatic boost {payment_hash[:12]}… item {item_guid} is not "
+              f"in the LB feed {'(feed not read)' if cache.get('rss_index_failed') else 'yet'}")
+
     # Fallback: lb_episode_ids.json keyed on the episode number extracted
     # from the title (covers fresh episodes where Fountain hasn't yet
     # populated <podcast:contentLink>).
@@ -2363,6 +2386,7 @@ def _classify_castamatic_boost(tx, parsed, payment_hash, settled_at, our_msats, 
         "guests":         guests,
         "app_name":       app_name,
         "feed_unverified": feed_unverified,
+        "item_unplaced":  item_unplaced,
         "raw_tx":         tx,
     })
     if episode_id:

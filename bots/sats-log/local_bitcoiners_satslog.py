@@ -1222,7 +1222,11 @@ def hold_reason(info, settled_at, now=None):
     """Why a classified boost should wait for a later run instead of becoming
     a row now, or None to book it.
 
-    Today one case: `feed_unverified`, a boost that names no episode the show
+    `item_unplaced`: a Castamatic boost whose item guid the LB feed does not
+    list (yet). Held for as long as the classifier keeps answering with it;
+    the classifier refuses the payment once it is a day old.
+
+    `feed_unverified`, a boost that names no episode the show
     knows and whose page could not confirm the show (a Fountain episode page
     that did not load, a Castamatic JSON or Tardbox page that was not fetched
     or carries no feed). The classifier accepts those on uncertainty; the
@@ -1230,6 +1234,11 @@ def hold_reason(info, settled_at, now=None):
     ledger now waits the same day. Past it the row is booked (a deleted
     episode's page never answers) and the coverage audit's UNPLACED check is
     the backstop."""
+    if info.get("item_unplaced"):
+        # No deadline here: the classifier refuses it once it is a day old and
+        # the feed still lacks it (_classify_castamatic_boost).
+        return (f"episode not in the LB feed yet ({info.get('app_name') or 'Castamatic'} boost, "
+                f"item {info.get('item_guid') or '?'})")
     if info.get("feed_unverified") and tx_age_sec(settled_at, now) < FEED_UNVERIFIED_HOLD_SEC:
         return (f"show not confirmed ({info.get('app_name') or 'Fountain'} boost, episode "
                 f"{info.get('episode_id') or '?'}: not a known LB episode and its "

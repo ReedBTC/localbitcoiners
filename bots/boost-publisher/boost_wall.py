@@ -163,6 +163,11 @@ EXCLUDED_EVENT_IDS = {
     "38d95ccf2460e15769bb939c4433a4541ee408dbd88fab5bc22e31f70466a224",  # ph 044757fe reply
     "ad998acc3898eff0349c9b5d22c4d26f6ec93b62f62a92846b0b156c4d8afd95",  # ph 33783e29 standalone
     "0398b9dd207aa0ba76b7b9d589a984a4490415de7ad871487d1de4b4417c6585",  # ph 33783e29 reply
+    # 2026-12-08: HeyCitizen's Castamatic boost of Chad and Reeds' "016. vibing
+    # it into the site". The JSON names no feed and the title has no "Ep. N",
+    # so it sat out the 24 h unverified hold and was accepted. Closed by the
+    # item guid check in _classify_castamatic_boost.
+    "5121f7753a9462e90a0f79e78dfa8c6f417b4f05d4c689d208579cce057eff4a",  # ph 00230fbe standalone
 }
 
 # Payment-side fields, in the order they're written. Anything falsy is dropped

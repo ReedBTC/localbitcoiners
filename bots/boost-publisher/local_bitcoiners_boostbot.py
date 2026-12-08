@@ -526,6 +526,11 @@ def main():
                 held(tx, ph, f"the booster's comment is not on Fountain yet ({int(age)}s old)")
                 done(HOLD, "comment not on Fountain yet")
                 continue
+            if info.get("item_unplaced"):
+                # No deadline here; the classifier refuses it at a day old.
+                held(tx, ph, f"episode {info.get('item_guid')} not in the LB feed yet ({int(age)}s old)")
+                done(HOLD, "episode not in the LB feed yet")
+                continue
             if info["source"] == "fountain_boost" and info.get("feed_unverified") and age < FEED_UNVERIFIED_HOLD_SEC:
                 held(tx, ph, f"not a known LB episode and nothing confirmed the show ({int(age)}s old)")
                 done(HOLD, "feed not verified")
