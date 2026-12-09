@@ -90,6 +90,12 @@ i = songs.place(boost(position=7235.0 + 211), cache())
 check("the window's end is outside it", i["song"] is None and i["played"] is None)
 i = songs.place(boost(position=7000.0, remote_feed_guid=SONG_FEED, remote_item_guid=SONG_ITEM), cache())
 check("the remote item guid wins over the position", i["song_verified"] and i["song"]["item_guid"] == SONG_ITEM)
+i = songs.place(boost(position=7300.0, remote_item_guid=EP), cache())
+check("a remote item that is the episode itself (BoostMeBuddy): the position names the song",
+      i["song_verified"] and i["song"]["item_guid"] == SONG_ITEM)
+i = songs.place(boost(our=WHOLE, position=7235.0, remote_item_guid=EP), cache())
+check("and the show's whole share at the song's start stays a show boost",
+      i["song"] is None and i["played"]["item_guid"] == SONG_ITEM)
 i = songs.place(boost(remote_item_guid="not-in-the-feed"), cache())
 check("a remote item the episode does not list names no song", i["song"] is None and i["played"] is None)
 i = songs.place(boost(our=WHOLE, position=7300.0), cache())
@@ -111,6 +117,75 @@ i = songs.place(boost("website", position=7300.0), cache())
 check("a website boost carries no position and names no song", i["song"] is None)
 i = songs.place(dict(boost(position=7300.0), show_level=True), cache())
 check("a show-level boost names no song", i["song"] is None)
+
+
+print("\na website boost of the song (the booster picks it in the form)")
+import boost_formatter as bf  # noqa: E402
+PICK = {"feed_guid": SONG_FEED, "item_guid": SONG_ITEM, "pct": 97.0}
+
+
+def site(our=IN_SONG, intent=PICK, named=None, receipts=True):
+    info = boost("website", our=our)
+    info.update(site_song_intent=intent, site_song_named=named, site_receipts=receipts, intended_msats=TOTAL)
+    return info
+
+
+NAMED = dict(PICK, title="Bitcoin Money - Captain Youth")
+i = songs.place(site(named=NAMED), cache())
+check("picked, and the receipt names it: named and verified", i["song_verified"] and i["song"]["item_guid"] == SONG_ITEM)
+check("the 🎵 line is the site's own text, word for word", songs.song_line(i) == "🎵 Bitcoin Money - Captain Youth")
+i = songs.place(site(named=None), cache())
+check("picked, and the receipt names no song (its leg failed): an episode boost",
+      i["song"] is None and i["played"]["item_guid"] == SONG_ITEM)
+i = songs.place(site(receipts=False), cache())
+check("picked, no receipt yet: named for readers, unverified (PLAIN)",
+      i["song"] and not i["song_verified"] and bot.song_verdict(bot.TAGGED, "x", i)[0] == bot.PLAIN)
+i = songs.place(site(intent=None), cache())
+check("the episode picked: no song", i["song"] is None and i["played"] is None)
+i = site(our=1000, named=NAMED)                 # 100 sats: 0.99 of a sat, floored to 1
+i["intended_msats"] = 100_000
+i = songs.place(i, cache())
+check("a 100-sat boost's show leg floored at 1 sat still verifies", i["song_verified"])
+bad = dict(NAMED, title="Bitcoin Money\n#spam")
+check("a stated title over two lines is ignored", songs.song_line(dict(i, site_song_named=bad)) is None)
+leg = {"tags": [["d", "x"], ["remote_feed_guid", SONG_FEED], ["remote_item_guid", SONG_ITEM], ["remote_pct", "97"]]}
+check("the leg event's tags read as the pick", bf._song_tags_of({t[0]: t[1] for t in leg["tags"]}) == PICK)
+rcpt = {"created_at": 2, "tags": [["type", "boost_receipt"], ["remote_feed_guid", SONG_FEED],
+                                  ["remote_item_guid", SONG_ITEM], ["remote_pct", "97"],
+                                  ["remote_title", "Bitcoin Money"]]}
+plain_rcpt = {"created_at": 1, "tags": [["type", "boost_receipt"]]}
+check("a retry's receipt naming the song names it for the session",
+      (bf._receipt_song([plain_rcpt, rcpt]) or {}).get("title") == "Bitcoin Money")
+check("receipts that never name it: none", bf._receipt_song([plain_rcpt]) is None)
+check("a per-leg event is not a receipt", bf._receipt_song([dict(rcpt, tags=rcpt["tags"][1:])]) is None)
+
+
+# Through the website classifier itself, relays stubbed.
+leg_event = {"id": "e" * 64, "content": "for the song", "tags": [
+    ["d", "ph" * 32], ["type", "donation_boostagram"], ["sender", ""], ["amount", str(IN_SONG)],
+    ["amount_total", str(TOTAL)], ["recipient", "reed@getalby.com"], ["item_guid", EP],
+    ["episode_title", "ATL BitLab | Ep. 040"], ["boost_session", "s" * 16],
+    ["remote_feed_guid", SONG_FEED], ["remote_item_guid", SONG_ITEM], ["remote_pct", "97"]]}
+receipt = {"created_at": 5, "tags": [["d", "s" * 16], ["type", "boost_receipt"], ["amount", str(TOTAL)],
+                                     ["leg_result", "reed@getalby.com", str(IN_SONG), "paid", "ph" * 32],
+                                     ["leg_result", "02" + "ab" * 32, str(TOTAL * 97 // 100), "paid", "aa" * 32],
+                                     ["remote_feed_guid", SONG_FEED], ["remote_item_guid", SONG_ITEM],
+                                     ["remote_pct", "97"], ["remote_title", "Bitcoin Money"]]}
+saved = bf.fetch_kind_30078, bf.fetch_all_kind_30078
+bf.fetch_kind_30078 = lambda ph, cache=None: leg_event
+bf.fetch_all_kind_30078 = lambda d, cache=None: [receipt]
+try:
+    c = cache()
+    c["guid_to_fountain"] = {EP: {"guid": EP, "title": "ATL BitLab | Ep. 040", "guests": [], "fountain_id": None}}
+    w = bf._classify_website({}, "040", "ph" * 32, "2026-12-09T20:00:00Z", IN_SONG, c)
+finally:
+    bf.fetch_kind_30078, bf.fetch_all_kind_30078 = saved
+check("the classifier reads the pick off the leg event", w["site_song_intent"] == PICK)
+check("and the receipt's verdict, with its 🎵 text", (w["site_song_named"] or {}).get("title") == "Bitcoin Money")
+check("the headline is what landed, the whole boost (both legs here)",
+      w["total_sats"] == round((IN_SONG + TOTAL * 97 // 100) / 1000))
+w = songs.place(w, c)
+check("and place() names the song, verified", w["song_verified"] and songs.song_line(w) == "🎵 Bitcoin Money")
 
 
 print("\nthe note")

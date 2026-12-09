@@ -1107,12 +1107,22 @@ track for 3:31). OnlyBoosts' contract (OB-back, 2026-12-09), in
   item>`, then the claim tags; never more than two items, or OnlyBoosts'
   split_credit credits nothing. The text gains a `🎵 <title>` line after the
   🎙️ line (`🎵 <title> - <artist>` when Podcast Index supplied it); a failed
-  lookup costs the line, never the tags. The website's forms carry no
-  position, so a site-signed note never names a song and stays byte-identical.
+  lookup costs the line, never the tags.
+- **A website boost names the song when the booster picked it** (the boost
+  form asks: the episode or the song; there is no position). The site
+  stamps the pick on every leg's kind 30078 (`remote_feed_guid`,
+  `remote_item_guid`, `remote_pct`) and, only when the song's leg landed, the
+  same three plus `remote_title` (the 🎵 text it printed) on the
+  boost_receipt; `_song_tags_of` / `_receipt_song` read them. A receipt that
+  names no song is an episode boost of what landed; no receipt yet names the
+  song unverified, PLAIN. The bot's 🎵 line prints `remote_title` verbatim,
+  so its fallback note matches the site's. When the site's show-key note is
+  out the bot publishes nothing (SITE), as before.
 - **Which song, and whether it was paid.** The app's own record (the raw
   keysend TLV, since Alby's decoded copy drops the remote guids, or the BOLT11
   descriptor): `remote_item_guid` when sent, else the position inside a
-  window. With the total stated, our leg must be the show's share with the
+  window (a remote item equal to the episode itself, BoostMeBuddy's habit,
+  counts as none sent). With the total stated, our leg must be the show's share with the
   song playing; the show's WHOLE share means the app paid the show alone (it
   cannot read the song's block, or "pay the show instead"), and no song is
   named. With no total, or a leg that fits neither, the song is named for

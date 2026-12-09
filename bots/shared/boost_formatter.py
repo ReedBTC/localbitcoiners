@@ -981,6 +981,38 @@ def _receipt_share_info(receipts):
     return status, note_id, sender_name
 
 
+_SONG_TAGS = ("remote_feed_guid", "remote_item_guid", "remote_pct")
+
+
+def _song_tags_of(tags):
+    """{feed_guid, item_guid, pct} from a 30078's remote_* tags, or None.
+    The site stamps them when the booster picked the song (songs.py)."""
+    feed, item = (tags.get("remote_feed_guid") or "").strip(), (tags.get("remote_item_guid") or "").strip()
+    if not (feed and item):
+        return None
+    try:
+        pct = float(tags.get("remote_pct") or "")
+    except ValueError:
+        pct = None
+    return {"feed_guid": feed, "item_guid": item, "pct": pct}
+
+
+def _receipt_song(receipts):
+    """The song a website boost's receipts NAME, or None: the site's one
+    decision that the song's leg landed, with the 🎵 text it printed
+    (`remote_title`). Any receipt of the session naming it is enough; a retry
+    can only add a landed leg."""
+    for r in sorted(receipts, key=lambda e: e.get("created_at", 0), reverse=True):
+        tags = {t[0]: t[1] for t in r.get("tags", []) if len(t) >= 2}
+        if not any(t[0] == "type" and len(t) >= 2 and t[1] == "boost_receipt" for t in r.get("tags", [])):
+            continue
+        song = _song_tags_of(tags)
+        if song:
+            song["title"] = tags.get("remote_title") or None
+            return song
+    return None
+
+
 def _merge_receipt_outcomes(receipts, our_payment_hash):
     """Collapse every boost_receipt sharing a boost_session into one true outcome.
 
@@ -1757,6 +1789,8 @@ def _classify_website(tx, ep_num_padded, payment_hash, settled_at, our_msats, ca
     except Exception:
         leg_amount_total = 0
     leg_recipient = tags.get("recipient", "") or ""
+    # The booster picked the song (the INTENT, on every presigned leg event).
+    song_intent = _song_tags_of(tags)
 
     # Exact donor intent + actual outcome, MERGED across every boost_receipt
     # sharing this boost_session. Receipts use d=boost_session; per-leg events
@@ -1866,6 +1900,10 @@ def _classify_website(tx, ep_num_padded, payment_hash, settled_at, our_msats, ca
     # flat divisor. See _resolve_website_amounts.
     rss_intended, rss_frac = _website_intended_from_rss(
         leg_msats, leg_recipient, item_guid, False, cache)
+    if song_intent and song_intent["pct"] is not None and rss_frac and song_intent["pct"] < 100:
+        # During the song our leg is the show's share of what the song left.
+        rss_frac *= (100 - song_intent["pct"]) / 100
+        rss_intended = round(leg_msats / rss_frac / 1000) * 1000
     total_msats, intended_msats, legs_failed, divisor, amount_method, uncertain_msats = _resolve_website_amounts(
         r_paid_msats, r_uncertain_msats, r_intended_msats, r_legs_failed,
         leg_amount_total, rss_intended, rss_frac, leg_msats, get_divisor(settled_at))
@@ -1890,6 +1928,12 @@ def _classify_website(tx, ep_num_padded, payment_hash, settled_at, our_msats, ca
         "uncertain_sats": round(uncertain_msats / 1000),
         "amount_method":  amount_method,
         "raw_tx":         tx,
+        # A boost of the song (songs.place reads these): the pick, the
+        # receipts' verdict, and whether any receipt was there to give one.
+        "site_song_intent": song_intent,
+        "site_song_named":  _receipt_song(receipts),
+        "site_receipts":    bool(receipts),
+        "intended_msats":   intended_msats,
     })
     return info
 
