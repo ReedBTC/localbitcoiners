@@ -42,6 +42,13 @@ and two the engine has no word for:
            past LAST_LOOK_RETRY_SEC publish PLAIN: no tags can never count a
            boost twice, and a wrong tag cannot be unpublished.
 
+A boost made during a song (a value time split, Ep. 040 on) names the song
+too, in OnlyBoosts' shape (songs.py): the song's guid pair last with no `k`,
+and a 🎵 line. The duplicate search looks under the song's feed as well as the
+show's, because a note naming both is filed under the song. A covered boost
+made during a song is written to state_songs.json for OnlyBoosts' collector,
+which credits the song from it.
+
 A dry run (the default) signs nothing, sends nothing and writes none of the
 state the live publisher shares: not last_seen.txt, not published_events.json,
 not the wall, not the episode id map. It writes previews to bots/dry-run/.
@@ -74,6 +81,7 @@ import boost_wall
 import donor_notes
 import relay_notes
 import ob_engine
+import songs
 from local_bitcoiners_boosts import fetch_transactions, STATE_FILE, CREDENTIALS_FILE
 
 coverage = ob_engine.coverage
@@ -83,10 +91,25 @@ DRY_RUN = False           # live since the cut-over of 2026-12-05 (Reed's go); `
 
 HERE         = Path(__file__).resolve().parent
 PENDING_FILE = HERE / "boostbot_pending.json"
+SONGS_FILE   = HERE / "state_songs.json"      # OnlyBoosts' collector reads it (split_credit)
 LOCK_FILE    = HERE / "boostbot.lock"
 
 SHOW_PUBKEY_HEX = boost_wall.SHOW_PUBKEY_HEX
 SCOPE = {"guids": [LB_FEED_GUID], "show_pubkey": SHOW_PUBKEY_HEX}
+
+
+def scope_for(song_feed=None):
+    """The show, plus the feed of the song playing at this boost: a note that
+    names both is filed under the song (the collector keeps the last pair).
+    Never every song in the episode: an artist's feed takes boosts from all
+    over the network (OnlyBoosts' coverage.py)."""
+    if not song_feed:
+        return SCOPE
+    return dict(SCOPE, guids=[LB_FEED_GUID, song_feed])
+
+
+def played_feed(info):
+    return ((info or {}).get("played") or {}).get("feed_guid")
 
 # The show has put the evidence tags on a boost nobody else published since
 # 2026-08-18, with its best figure for the amount (the note's own 💰 line).
@@ -161,6 +184,9 @@ def engine_info(info, cache=None):
         message = ""
     npub = info.get("sender_npub") or None
     guid = resolve_item_guid(info, cache)
+    # During a song a note may name the song instead of the episode; either is
+    # this boost's (coverage._episode_conflict).
+    song_item = (info.get("played") or {}).get("item_guid")
     return {
         "payment_hash":      info.get("payment_hash"),
         "settled_at":        info.get("settled_at"),
@@ -169,7 +195,7 @@ def engine_info(info, cache=None):
         "total_sats":        info.get("total_sats"),
         "amount_verified":   amount_is_exact(info),
         "message":           message,
-        "item_guids":        {guid} if guid else set(),
+        "item_guids":        {g for g in (guid, song_item) if g},
         # donor_notes rule 5: a Fountain boost's note says what the boost said.
         "comment_rule":      donor_notes.needs_comment_check(info),
     }
@@ -180,9 +206,11 @@ def engine_info(info, cache=None):
 class Look:
     """The show's boost notes around a batch of payments, read once: the
     OnlyBoosts index (None when it could not be read) and every kind 1 the
-    relays hold under the show's guid, with each relay's health."""
+    relays hold under the show's guid, with each relay's health. The same
+    again under the feed of every song playing at a boost of the batch, kept
+    apart, so a boost is matched only against its own song's notes."""
 
-    def __init__(self, since, fetch_index=None, sweep=None, clock=time.time):
+    def __init__(self, since, song_feeds=(), fetch_index=None, sweep=None, clock=time.time):
         fetch_index = fetch_index or coverage.fetch_indexed
         sweep = sweep or relay_notes.sweep
         self.since = int(since)
@@ -194,19 +222,67 @@ class Look:
             self.index_why = f"unreachable ({e})"
         self.events, self.health = sweep(LB_FEED_GUID, self.since - coverage.MATCH_WINDOW_SEC)
         self.relays_ok, self.relays_why = relay_notes.sweep_ok(self.health)
+        self.songs = {}        # song feed guid -> (indexed or None, index why, events, ok, why)
+        for g in dict.fromkeys(f for f in song_feeds if f):
+            try:
+                recs = fetch_index(self.since - coverage.QUERY_PAD_SEC, [g])
+                iwhy = f"{len(recs)} under the song"
+            except coverage.CoverageUnavailable as e:
+                recs, iwhy = None, f"unreachable under the song ({e})"
+            evs, health = sweep(g, self.since - coverage.MATCH_WINDOW_SEC)
+            ok, rwhy = relay_notes.sweep_ok(health)
+            self.songs[g] = (recs, iwhy, evs, ok, rwhy)
         self.taken_at = int(clock())
         self.skip = set()      # notes the boost being judged may not take
+        self.song = None       # the song feed of the boost being judged
+
+    def view(self, song=None):
+        """(indexed, index_why, relays_ok, relays_why) for a boost made during
+        `song` (None: the show talking). Under a song the index counts as read
+        only if both queries were, and the relays rule a note out only if both
+        sweeps can."""
+        if not song or song not in self.songs:
+            return self.indexed, self.index_why, self.relays_ok, self.relays_why
+        recs, iwhy, _, ok, rwhy = self.songs[song]
+        indexed = None
+        if self.indexed is not None and recs is not None:
+            seen = {r.get("id") for r in self.indexed}
+            indexed = self.indexed + [r for r in recs if r.get("id") not in seen]
+        return (indexed, f"{self.index_why}; {iwhy}", self.relays_ok and ok,
+                f"{self.relays_why}; song feed: {rwhy}")
+
+    def all_indexed(self):
+        out = list(self.indexed or [])
+        seen = {r.get("id") for r in out}
+        for recs, *_ in self.songs.values():
+            for r in recs or []:
+                if r.get("id") not in seen:
+                    seen.add(r.get("id"))
+                    out.append(r)
+        return out if self.indexed is not None else None
+
+    def all_events(self):
+        out = dict(self.events)
+        for _, _, evs, _, _ in self.songs.values():
+            for eid, ev in evs.items():
+                out.setdefault(eid, ev)
+        return out
 
     def serve(self, relay, filt):
-        """coverage.relay_note_for's query function, answered from the sweep."""
+        """coverage.relay_note_for's query function, answered from the sweep
+        (and the song's, for a boost made during one)."""
         lo, hi = filt.get("since", 0), filt.get("until", float("inf"))
-        return [ev for eid, ev in self.events.items()
+        events = dict(self.events)
+        if self.song in self.songs:
+            for eid, ev in self.songs[self.song][2].items():
+                events.setdefault(eid, ev)
+        return [ev for eid, ev in events.items()
                 if eid not in self.skip and lo <= int(ev.get("created_at") or 0) <= hi]
 
     def seed(self, cache):
         """The swept events into the formatter cache, so attributing a note
         the index matched needs no second fetch."""
-        for eid, ev in self.events.items():
+        for eid, ev in self.all_events().items():
             cache["event_by_id"].setdefault(eid, ev)
             cache["event_author"].setdefault(eid, ev.get("pubkey"))
 
@@ -216,7 +292,7 @@ def reserve(boosts, look):
     any boost is matched: `donor_notes.reserve_notes` over what this look at
     Nostr saw. `boosts` is [(engine info, the receipt's share note id or
     None)]."""
-    return donor_notes.reserve_notes(boosts, look.indexed, look.events)
+    return donor_notes.reserve_notes(boosts, look.all_indexed(), look.all_events())
 
 
 barred_for = donor_notes.barred_for
@@ -232,7 +308,7 @@ def another_boosts(einfo, note_text):
         einfo.get("message"), note_text)
 
 
-def judge(einfo, look, now, consumed, barred=()):
+def judge(einfo, look, now, consumed, barred=(), song=None):
     """What to do about one boost, from one look at Nostr.
 
     Returns {"decision", "why", "record", "how", "event"}: `record` is the
@@ -241,7 +317,10 @@ def judge(einfo, look, now, consumed, barred=()):
 
     `consumed` is the run's set of notes already taken, index record or relay
     note alike (one note covers one payment, wherever it was read from);
-    `barred` the notes reserved for somebody else (see reserve)."""
+    `barred` the notes reserved for somebody else (see reserve); `song` the
+    feed of the song playing at the boost (see scope_for)."""
+    indexed, index_why, relays_ok, relays_why = look.view(song)
+    scope = scope_for(song if song in look.songs else None)
     out = {"decision": None, "why": "", "record": None, "how": None, "event": None}
     settled = coverage._ts(einfo.get("settled_at"))
     if settled is None:
@@ -253,9 +332,9 @@ def judge(einfo, look, now, consumed, barred=()):
 
     while True:
         record = how = None
-        if look.indexed is not None:
-            record, how = coverage.find_match(look.indexed, einfo, settled, SCOPE, set(taken))
-        decision, why = coverage.decide(einfo, look.indexed, now, SCOPE, set(taken))
+        if indexed is not None:
+            record, how = coverage.find_match(indexed, einfo, settled, scope, set(taken))
+        decision, why = coverage.decide(einfo, indexed, now, scope, set(taken))
         if decision == "skip" and record and another_boosts(einfo, record.get("msg")):
             taken.add(record["id"])
             continue
@@ -267,15 +346,16 @@ def judge(einfo, look, now, consumed, barred=()):
 
     # The relays, whatever the index says and however young the payment is: a
     # note that is found is found.
+    look.song = song
     while True:
         look.skip = taken
-        ev, rwhy = coverage.relay_note_for(einfo, settled, SCOPE, ["the relay sweep"], look.serve)
+        ev, rwhy = coverage.relay_note_for(einfo, settled, scope, ["the relay sweep"], look.serve)
         truncated = bool(ev) and ev.get("id") == "truncated"
         if ev and not truncated and another_boosts(einfo, ev.get("content")):
             taken.add(ev["id"])
             continue
         break
-    look.skip = set()
+    look.skip, look.song = set(), None
     if ev and not truncated:
         consumed.add(ev["id"])
         return dict(out, decision=COVERED, why=rwhy, event=ev)
@@ -290,10 +370,10 @@ def judge(einfo, look, now, consumed, barred=()):
     doubt = None
     if truncated:
         doubt = rwhy
-    elif not look.relays_ok:
-        doubt = f"the relays could not rule a note out: {look.relays_why}"
-    elif look.indexed is None and not einfo.get("sender_npub"):
-        doubt = f"OnlyBoosts is {look.index_why} and the payment names no npub to look for on the relays"
+    elif not relays_ok:
+        doubt = f"the relays could not rule a note out: {relays_why}"
+    elif indexed is None and not einfo.get("sender_npub"):
+        doubt = f"OnlyBoosts is {index_why} and the payment names no npub to look for on the relays"
     if doubt:
         age = now - settled
         if age < LAST_LOOK_RETRY_SEC:
@@ -301,7 +381,7 @@ def judge(einfo, look, now, consumed, barred=()):
         return dict(out, decision=PLAIN,
                     why=f"{doubt}, for {int(age // 60)} min; publishing without NIP-73 tags")
 
-    found_none = f"no note for this boost on the index or the relays ({look.relays_why})"
+    found_none = f"no note for this boost on the index or the relays ({relays_why})"
     if decision == "claim":
         return dict(out, decision=TAGGED, why=f"{why}; {found_none}")
     # "untagged": the index was down (and the relays settled it), or the
@@ -344,8 +424,23 @@ def note_tags(decision, zap_tags, info, cache):
     together or not at all: Reed's rule is one switch."""
     tags = list(zap_tags or [])
     if decision == TAGGED:
-        tags += build_podcast_guid_tags(info, cache) + build_boost_claim_tags(info)
+        guid_tags = build_podcast_guid_tags(info, cache)
+        # ⚠️ THE SONG'S PAIR GOES LAST, WITH NO `k`, AND ONLY AFTER THE
+        # EPISODE'S: OnlyBoosts' split_credit places a note naming exactly two
+        # items and credits the song and the show by the window's percentage.
+        if any(t[0] == "i" and t[1].startswith("podcast:item:guid:") for t in guid_tags):
+            guid_tags += songs.song_tags(info)
+        tags += guid_tags + build_boost_claim_tags(info)
     return tags
+
+
+def song_verdict(decision, why, info):
+    """A tagged note during a song names the song only when the money showed
+    the song was paid. Unverified, the note goes out PLAIN: a wrong credit
+    cannot be unpublished, and an untagged note is counted by nobody."""
+    if decision == TAGGED and info.get("song") and not info.get("song_verified"):
+        return PLAIN, f"{why}; during a song, unverified ({info.get('song_why')}): publishing without NIP-73 tags"
+    return decision, why
 
 
 def main():
@@ -473,6 +568,11 @@ def main():
             boosts.append((tx, None))
             continue
         result = build_note_from_tx(tx, cache=cache)
+        if result:
+            info = songs.place(result["info"], cache, tx)
+            if info.get("song"):
+                info["song_line"] = songs.song_line(info, config, cache)
+                result["note_text"] = boost_formatter.format_note_from_info(info)
         if not result:
             if should_retry_later(cache, ph, settled_at, WEBSITE_30078_RETRY_SEC):
                 held(tx, ph, cache["retry_later"][ph])
@@ -495,6 +595,9 @@ def main():
                "app": info.get("app_name"), "sats": info.get("total_sats"),
                "sender_npub": info.get("sender_npub"), "sender_name": info.get("sender_name"),
                "episode_number": info.get("episode_number"), "amount_method": info.get("amount_method")}
+        if info.get("played"):
+            row.update(song=(info.get("song") or {}).get("item_guid"), song_verified=info.get("song_verified"),
+                       song_why=info.get("song_why"))
 
         def done(decision, why, **more):
             counts[decision] = counts.get(decision, 0) + 1
@@ -514,6 +617,7 @@ def main():
             passed(tx)
             continue
 
+        covering = None           # the note that covers the boost, for state_songs.json
         if ph in pending:
             # Signed and sent before, and no relay was heard to accept it. The
             # same event goes out again; nothing is decided twice.
@@ -549,23 +653,29 @@ def main():
                        f"trusting the receipt rather than risk a second show note")
             elif decision == COVERED:
                 why = f"the receipt's share note {share['id'][:12]}... is on Nostr"
+                covering = share["id"]
                 consumed.add(share["id"])
                 donor = donor_notes.donor_from_event(share, info, "receipt") or {}
             else:
                 if look is None or (time.time() - look.taken_at) > LOOK_MAX_AGE_SEC:
                     oldest = coverage._ts(candidates[0].get("settledAt", "")) or int(time.time())
-                    look = Look(oldest)
+                    look = Look(oldest, [played_feed(r["info"]) for _, r in boosts if r])
                     look.seed(cache)
                     owners = reserve([(engine_info(r["info"], cache), r["info"].get("share_note_id"))
                                       for _, r in boosts if r], look)
                     print(f"  [look] OnlyBoosts: {look.index_why}; relays: {len(look.events)} note(s), "
-                          f"{look.relays_why}\n")
+                          f"{look.relays_why}")
+                    for g, (_, iwhy, evs, _, rwhy) in look.songs.items():
+                        print(f"  [look] song feed {g[:8]}...: {iwhy}; relays: {len(evs)} note(s), {rwhy}")
+                    print()
                 einfo = engine_info(info, cache)
-                v = judge(einfo, look, int(time.time()), consumed, barred_for(owners, einfo))
-                decision, why = v["decision"], v["why"]
+                v = judge(einfo, look, int(time.time()), consumed, barred_for(owners, einfo),
+                          song=played_feed(info))
+                decision, why = song_verdict(v["decision"], v["why"], info)
+                covering = (v["record"] or v["event"] or {}).get("id")
                 if v["record"]:
                     donor = donor_notes.donor_from_index_record(
-                        v["record"], info, v["how"], cache=cache, records=look.indexed) or {}
+                        v["record"], info, v["how"], cache=cache, records=look.all_indexed()) or {}
                 elif v["event"]:
                     donor = donor_notes.donor_from_event(v["event"], info, "relay") or {}
                 if decision == HOLD:
@@ -579,8 +689,21 @@ def main():
         if donor:
             print(f"  [donor] {donor['donor_note_id'][:12]}... is the booster's own ({donor['donor_match']}"
                   f"{'' if donor.get('donor_event') else ', event not fetched yet'})")
+        if info.get("played"):
+            print(f"  [song] {info.get('song_why') or 'no song named'}")
         if info.get("sender_npub"):
             follow.append(info["sender_npub"])
+
+        # Another note covers a boost made during a song (Fountain's names the
+        # episode alone): OnlyBoosts' collector credits the song from this file.
+        rec = songs.song_record(info, covering, cache) if decision == COVERED else None
+        if rec:
+            print(f"  [song] {covering[:12]}... credited to song {rec['track_item'][:12]}... ({rec['pct']:g}%)"
+                  f"{' (dry run: state_songs.json not written)' if dry else ''}")
+            if not dry:
+                recorded = load_json(SONGS_FILE, {})
+                recorded[covering] = rec
+                save_json(SONGS_FILE, recorded)
 
         if decision == SITE:
             if not dry:

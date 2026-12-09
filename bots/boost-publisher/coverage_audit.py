@@ -75,7 +75,7 @@ sys.path.insert(0, str(_BOTS_ROOT / "shared"))
 import onlyboosts_coverage as cov
 from boost_formatter import (FEED_UNVERIFIED_HOLD_SEC, LB_WEBSITE_RE,
                              UNROUTED_FILE, WEBSITE_30078_RETRY_SEC,
-                             load_refused_hashes)
+                             load_refused_hashes, make_cache)
 import boost_wall
 from boost_wall import EXCLUDED_EVENT_IDS, WALL_PATH
 from collector_common import query_relay
@@ -390,13 +390,16 @@ def main():
         since = boosts[0]["settled_ts"] - cov.QUERY_PAD_SEC
         try:
             indexed = cov.fetch_indexed(since)
+            # A note made during a song names the song last and is filed
+            # under the song's feed, so the show's query misses it.
+            song_records = [r for g in song_feeds() for r in cov.fetch_indexed(since, podcast_guid=g)]
         except cov.CoverageUnavailable as e:
             # The local findings above are still printed and filed; the exit
             # code says the Nostr half did not run.
             lines.append(f"[error] OnlyBoosts API unreachable: {e} — Nostr coverage NOT checked")
             indexed, rc = None, 1
         if indexed is not None:
-            doubles, index_gaps, uncovered = nostr_findings(boosts, indexed, now, args, lines)
+            doubles, index_gaps, uncovered = nostr_findings(boosts, indexed, now, args, lines, song_records)
 
     report = "\n".join(lines)
     print(report)
@@ -413,11 +416,39 @@ def main():
     return rc
 
 
-def nostr_findings(boosts, indexed, now, args, lines):
+def song_feeds():
+    """Every song feed a value time split in the show's feed names (Ep. 040
+    on), or [] when the feed cannot be read."""
+    import songs
+    feed = songs.show_feed(make_cache())
+    out = []
+    for item in (feed or {}).get("items", {}).values():
+        for g in songs.feedmod.song_guids(item):
+            if g not in out:
+                out.append(g)
+    return out
+
+
+def with_song_records(indexed, song_records, notes):
+    """The index's LB boosts plus the records filed under a song whose note
+    also names the show (it is among `notes`, the relays' notes under LB's
+    guid). Everything else under the song's feed is somebody boosting the song
+    itself and is none of ours."""
+    have = {r.get("id") for r in indexed}
+    extra = []
+    for r in song_records or ():
+        if r.get("id") in notes and r.get("id") not in have:
+            have.add(r.get("id"))
+            extra.append(r)
+    return list(indexed) + extra
+
+
+def nostr_findings(boosts, indexed, now, args, lines, song_records=()):
     """The original three: DOUBLE, INDEX GAP, UNCOVERED. Appends its report
     to `lines`."""
     since = boosts[0]["settled_ts"] - cov.QUERY_PAD_SEC
     notes = relay_boost_notes(since)
+    indexed = with_song_records(indexed, song_records, notes)
     indexed_ids = {r["id"] for r in indexed}
 
     old_enough = [b for b in boosts if now - b["settled_ts"] > args.min_age_hours * 3600]

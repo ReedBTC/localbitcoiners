@@ -167,9 +167,18 @@ def test_hidden_and_report():
     assert "ISSUE_TITLE_MISSING, report" in src and "ISSUE_TITLE_MISFILED, report" in src
 
 
+def test_song_records():
+    # A note made during a song is filed under the song's feed. It is ours
+    # when the relays hold it under LB's guid; a boost to the song itself is not.
+    ours, theirs, known = {"id": "a"}, {"id": "b"}, {"id": "c"}
+    got = ca.with_song_records([known], [ours, theirs, known], {"a": {}, "c": {}})
+    assert [r["id"] for r in got] == ["c", "a"], got
+    assert ca.with_song_records([known], [], {}) == [known]
+
+
 def main():
     for t in (test_no_card, test_misfiled_and_unplaced, test_orphan_card,
-              test_unaccounted, test_hidden_and_report):
+              test_unaccounted, test_hidden_and_report, test_song_records):
         t()
         print(f"ok  {t.__name__}")
     print("all coverage-audit checks passed")

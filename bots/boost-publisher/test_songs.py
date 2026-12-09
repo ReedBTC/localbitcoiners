@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Offline regression test for a boost made during a song (shared/songs.py and
+its wiring in local_bitcoiners_boostbot.py), against OnlyBoosts' contract of
+2026-12-09: the song's pair last with no `k`, a 🎵 line, the money deciding
+whether the song was paid, and the duplicate search under the song's feed.
+
+Pins the things that fail silently: a note filed under the song that the
+search under the show's guid never sees (a second note for one boost), a song
+credited when the show's whole share landed, an unverified song claimed, and
+the song's pair before the episode's or with a `k` (the collector credits
+nothing, or the wrong item).
+
+No network, throwaway keys. The feed is Ep. 040's value block as published.
+
+    python3 bots/boost-publisher/test_songs.py
+"""
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "shared"))
+import local_bitcoiners_boostbot as bot  # noqa: E402
+import relay_notes as rn  # noqa: E402
+import songs  # noqa: E402
+from boost_formatter import LB_FEED_GUID, make_cache, format_note_from_info, _new_info  # noqa: E402
+from nostr_utils import hex_to_npub, sign_event  # noqa: E402
+from pynostr.key import PrivateKey  # noqa: E402
+
+cov = bot.coverage
+FAILURES = []
+
+
+def check(label, cond):
+    print(f"  {'ok  ' if cond else 'FAIL'}  {label}")
+    if not cond:
+        FAILURES.append(label)
+
+
+EP = "a5c9692e-01c4-4ab6-bb37-aa17c0145f67"
+SONG_FEED = "c5d9676a-4549-5715-a7ab-f421d61d207a"
+SONG_ITEM = "e10baec0-bf92-4b11-9942-a2aa947181dd"
+FEED_XML = f"""<?xml version="1.0"?>
+<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel>
+<podcast:guid>{LB_FEED_GUID}</podcast:guid><title>Local Bitcoiners</title>
+<podcast:value type="lightning" method="lnaddress">
+  <podcast:valueRecipient name="reed@getalby.com" type="lnaddress" address="reed@getalby.com" split="33" />
+  <podcast:valueRecipient name="revhodl@minibits.cash" type="lnaddress" address="revhodl@minibits.cash" split="33" />
+  <podcast:valueRecipient name="lb_v4v@getalby.com" type="lnaddress" address="lb_v4v@getalby.com" split="34" />
+</podcast:value>
+<item><title>ATL BitLab | Ep. 040</title><guid isPermaLink="false">{EP}</guid>
+<podcast:value type="lightning" method="lnaddress">
+  <podcast:valueRecipient name="reed@getalby.com" type="lnaddress" address="reed@getalby.com" split="33" fee="false" />
+  <podcast:valueRecipient name="revhodl@minibits.cash" type="lnaddress" address="revhodl@minibits.cash" split="33" fee="false" />
+  <podcast:valueRecipient name="lb_v4v@getalby.com" type="lnaddress" address="lb_v4v@getalby.com" split="34" fee="false" />
+  <podcast:valueTimeSplit startTime="7235" duration="211" remotePercentage="97">
+    <podcast:remoteItem feedGuid="{SONG_FEED}" feedUrl="https://wavlake.com/feed/music/x" itemGuid="{SONG_ITEM}" />
+  </podcast:valueTimeSplit>
+</podcast:value></item>
+</channel></rss>"""
+
+TOTAL = 1_000_000                    # msat: a 1,000-sat boost
+IN_SONG = round(TOTAL * 0.33 * 0.03)  # reed@'s leg with the song playing: 9,900
+WHOLE = round(TOTAL * 0.33)           # reed@'s leg with the show talking: 330,000
+
+
+def cache():
+    c = make_cache()
+    c["guid_to_fountain"] = {}        # the index counts as built: no fetch
+    c["rss_xml"] = FEED_XML
+    return c
+
+
+def boost(source="fountain_boost", our=IN_SONG, **stated):
+    info = _new_info(source, "ph" * 32, "2026-12-09T20:00:00Z", our, TOTAL, 1.0)
+    info.update(item_guid=EP, episode_number="040", episode_title="ATL BitLab | Ep. 040",
+                app_name="Fountain", message="great track")
+    if source != "website":
+        info["descriptor"] = dict({"value_msat_total": TOTAL, "position": None,
+                                   "remote_feed_guid": None, "remote_item_guid": None}, **stated)
+    return info
+
+
+print("which song, and whether it was paid")
+i = songs.place(boost(position=7300.0), cache())
+check("a position inside the window names the song", (i["song"] or {}).get("item_guid") == SONG_ITEM)
+check("and our leg at the show's in-song share verifies it", i["song_verified"] is True)
+check("the window's percentage rides along", i["song"]["remote_pct"] == 97.0)
+i = songs.place(boost(position=7235.0 + 211), cache())
+check("the window's end is outside it", i["song"] is None and i["played"] is None)
+i = songs.place(boost(position=7000.0, remote_feed_guid=SONG_FEED, remote_item_guid=SONG_ITEM), cache())
+check("the remote item guid wins over the position", i["song_verified"] and i["song"]["item_guid"] == SONG_ITEM)
+i = songs.place(boost(remote_item_guid="not-in-the-feed"), cache())
+check("a remote item the episode does not list names no song", i["song"] is None and i["played"] is None)
+i = songs.place(boost(our=WHOLE, position=7300.0), cache())
+check("the show's whole share during the song is a boost to the show",
+      i["song"] is None and i["played"]["item_guid"] == SONG_ITEM)
+i = songs.place(boost(position=7300.0, value_msat_total=None), cache())
+check("no total: the song is named, unverified", i["song"] and i["song_verified"] is False)
+i = songs.place(boost(our=50_000, position=7300.0), cache())
+check("a leg that fits neither share: named, unverified", i["song"] and i["song_verified"] is False)
+ks = boost("keysend")
+ks.pop("descriptor")
+tlv = {"action": "boost", "feedID": "x", "item_guid": EP, "value_msat_total": TOTAL,
+       "remote_feed_guid": SONG_FEED, "remote_item_guid": SONG_ITEM}
+tx = {"boostagram": {"valueMsatTotal": TOTAL},           # Alby's decoded copy drops the remote guids
+      "metadata": {"tlv_records": [{"type": 7629169, "value": __import__("json").dumps(tlv).encode().hex()}]}}
+i = songs.place(ks, cache(), tx)
+check("a keysend's remote guids are read from the raw TLV", i["song_verified"] and i["song"]["item_guid"] == SONG_ITEM)
+i = songs.place(boost("website", position=7300.0), cache())
+check("a website boost carries no position and names no song", i["song"] is None)
+i = songs.place(dict(boost(position=7300.0), show_level=True), cache())
+check("a show-level boost names no song", i["song"] is None)
+
+
+print("\nthe note")
+i = songs.place(boost(position=7300.0), cache())
+c = cache()
+check("a remoteItem with no title goes to Podcast Index, with the artist",
+      songs.song_line(i, {"LOCAL_BITCOINERS_INDEX_KEY": "k", "LOCAL_BITCOINERS_INDEX_SECRET": "s"}, c,
+                      pi_get=lambda *a, **k: {"episode": {"title": "Bitcoin Money", "feedAuthor": "Captain Youth"}})
+      == "🎵 Bitcoin Money - Captain Youth")
+
+
+def boom(*a, **k):
+    raise TimeoutError
+
+
+check("a failed lookup costs the line", songs.song_line(
+    i, {"LOCAL_BITCOINERS_INDEX_KEY": "k", "LOCAL_BITCOINERS_INDEX_SECRET": "s"}, cache(), pi_get=boom) is None)
+titled = dict(i, song=dict(i["song"], title="Bitcoin Money"))
+check("the remoteItem's own title wins, with no artist", songs.song_line(titled) == "🎵 Bitcoin Money")
+i["song_line"] = "🎵 Bitcoin Money - Captain Youth"
+i.update(guests=[], episode_url=None, sender_name="Satoshi")
+lines = format_note_from_info(i).split("\n")
+ep = next(n for n, l in enumerate(lines) if l.startswith("🎙️"))
+check("the 🎵 line follows the episode line, before the 🔗 line",
+      lines[ep + 1] == i["song_line"] and lines[ep + 2].startswith("🔗"))
+plain = dict(i, song_line=None)
+check("no song, no line: the note is as it was", "🎵" not in format_note_from_info(plain))
+
+
+print("\nthe tags")
+c = cache()
+tags = bot.note_tags(bot.TAGGED, [], i, c)
+it = [t for t in tags if t[0] in ("i", "k")]
+check("show pair, episode pair, then the song's pair with no k", it == [
+    ["i", f"podcast:guid:{LB_FEED_GUID}"], ["k", "podcast:guid"],
+    ["i", f"podcast:item:guid:{EP}"], ["k", "podcast:item:guid"],
+    ["i", f"podcast:guid:{SONG_FEED}"], ["i", f"podcast:item:guid:{SONG_ITEM}"]])
+check("never more than two items", sum(1 for t in tags if t[0] == "i" and t[1].startswith("podcast:item:guid:")) == 2)
+check("the claim tags still go on", ["t", "boost"] in tags and any(t[0] == "amount" for t in tags))
+check("a COVERED note carries no song tags (and no NIP-73 at all)",
+      not [t for t in bot.note_tags(bot.COVERED, [], i, c) if t[0] == "i"])
+no_ep = dict(i, item_guid=None, episode_number=None)
+check("no episode pair, no song pair", not [t for t in bot.note_tags(bot.TAGGED, [], no_ep, c)
+                                            if t[0] == "i" and SONG_FEED in t[1]])
+check("an unverified song turns TAGGED into PLAIN",
+      bot.song_verdict(bot.TAGGED, "x", dict(i, song_verified=False))[0] == bot.PLAIN)
+check("a verified one stays TAGGED", bot.song_verdict(bot.TAGGED, "x", i)[0] == bot.TAGGED)
+check("COVERED is untouched", bot.song_verdict(bot.COVERED, "x", dict(i, song_verified=False))[0] == bot.COVERED)
+
+
+print("\nthe record OnlyBoosts' collector reads for a covered boost")
+r = songs.song_record(i, "f" * 64, cache())
+check("in their shape", r == {"payment_hash": i["payment_hash"], "settled_at": i["settled_at"],
+                              "host_feed": LB_FEED_GUID, "host_item": EP, "track_feed": SONG_FEED,
+                              "track_item": SONG_ITEM, "pct": 97.0})
+check("none when the show's whole share landed",
+      songs.song_record(songs.place(boost(our=WHOLE, position=7300.0), cache()), "f" * 64, cache()) is None)
+check("none without a covering note", songs.song_record(i, None, cache()) is None)
+
+
+print("\nthe duplicate search looks under the song")
+T0 = cov._ts(i["settled_at"])
+K = PrivateKey()
+I_SONG = [["i", f"podcast:guid:{SONG_FEED}"], ["i", f"podcast:item:guid:{SONG_ITEM}"]]
+donor = sign_event("great track", K.bech32(), tags=[["i", f"podcast:guid:{LB_FEED_GUID}"]] + I_SONG,
+                   created_at=T0 + 20)
+filed = {"id": donor["id"], "ts": donor["created_at"], "sats": 1000, "msg": "great track",
+         "booster": {"pk": K.public_key.hex(), "npub": hex_to_npub(K.public_key.hex())},
+         "episode": {"guid": SONG_ITEM}}
+GOOD = {"wss://relay.fountain.fm": rn.OK, "wss://a": rn.OK, "wss://b": rn.OK}
+asked = []
+
+
+def fetch_index(since, guids):
+    asked.append(tuple(guids))
+    return [filed] if guids == [SONG_FEED] else []
+
+
+lk = bot.Look(T0, [SONG_FEED], fetch_index=fetch_index, sweep=lambda g, since: ({}, GOOD))
+einfo = bot.engine_info(dict(i, sender_npub=hex_to_npub(K.public_key.hex())), cache())
+check("the song's item counts as this boost's", SONG_ITEM in einfo["item_guids"] and EP in einfo["item_guids"])
+check("the index is asked under the song's feed, separately", (SONG_FEED,) in asked)
+v = bot.judge(einfo, lk, T0 + 4000, set(), song=SONG_FEED)
+check("a donor's note filed under the song covers the boost", v["decision"] == bot.COVERED
+      and (v["record"] or {}).get("id") == donor["id"])
+v = bot.judge(einfo, lk, T0 + 4000, set(), song=None)
+check("searched under the show alone, it is missed (why the song's feed is asked)", v["decision"] == bot.TAGGED)
+lk = bot.Look(T0, [SONG_FEED], fetch_index=lambda s, g: [],
+              sweep=lambda g, since: ({donor["id"]: donor} if g == SONG_FEED else {}, GOOD))
+v = bot.judge(einfo, lk, T0 + 4000, set(), song=SONG_FEED)
+check("the relay sweep under the song finds it too", v["decision"] == bot.COVERED
+      and (v["event"] or {}).get("id") == donor["id"])
+bad = {"wss://relay.fountain.fm": "timeout", "wss://a": rn.OK, "wss://b": rn.OK}
+lk = bot.Look(T0, [SONG_FEED], fetch_index=lambda s, g: [],
+              sweep=lambda g, since: ({}, bad if g == SONG_FEED else GOOD))
+v = bot.judge(einfo, lk, T0 + 60, set(), song=SONG_FEED)
+check("a song sweep that cannot rule a note out is a hold, never a claim", v["decision"] == bot.HOLD)
+
+
+def down(since, guids):
+    if guids == [SONG_FEED]:
+        raise cov.CoverageUnavailable("down")
+    return []
+
+
+lk = bot.Look(T0, [SONG_FEED], fetch_index=down, sweep=lambda g, since: ({}, GOOD))
+anon = bot.engine_info(dict(i, sender_npub=None), cache())
+v = bot.judge(anon, lk, T0 + 60, set(), song=SONG_FEED)
+check("the index down under the song, no npub: a hold", v["decision"] == bot.HOLD)
+check("a boost while the show talks is not matched against the song's notes",
+      bot.Look(T0, [SONG_FEED], fetch_index=fetch_index, sweep=lambda g, s: ({}, GOOD)).view(None)[0] == [])
+
+print("\nall ok" if not FAILURES else f"\n{len(FAILURES)} FAILED")
+sys.exit(1 if FAILURES else 0)

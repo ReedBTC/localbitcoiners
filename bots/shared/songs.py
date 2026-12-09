@@ -1,0 +1,196 @@
+"""A boost made during a song: which song was playing, whether it was paid,
+and how the show's note names it.
+
+Since Ep. 040 (2026-12-09) an episode's value block can carry a
+`podcast:valueTimeSplit`: for its window a remote item (a song) takes
+`remotePercentage` of every boost and the show's recipients share the rest.
+OnlyBoosts' contract for a note made during a song (OB-back, 2026-12-09; their
+bots/boostbot/README.md, "A boost during a song names the song"):
+
+  * the show's `podcast:guid` and the episode's `podcast:item:guid` pairs with
+    their `k` tags, then the song's `podcast:guid` and `podcast:item:guid`
+    LAST, with no `k`. Never more than two items: the collector's
+    split_credit refuses anything else, and credits song and show by the
+    window's percentage.
+  * a "🎵 <title>" line after the episode line; "🎵 <title> - <artist>" when
+    the title came from Podcast Index. A failed lookup costs the line, never
+    the tags.
+
+Which song: the boostagram's `remote_item_guid` when it sends one (the feed's
+split naming that item), else its position inside a split's window. Both come
+from the app's own record of the boost: the raw keysend TLV (Alby's decoded
+copy drops the remote guids) or a BOLT11 boost's `x-rss-payment` descriptor.
+A website boost has neither, so the site's note never names a song and stays
+byte-identical to the bot's.
+
+⚠️ THE MONEY DECIDES WHETHER THE SONG WAS PAID. An app that cannot read the
+song's value block, or a listener who picks "pay the show instead", pays the
+show's whole share during a song. With the boost's total stated, our leg is
+checked against the show's share in the window and against its whole share;
+the whole share means a boost to the show, and no song is named. With no total
+nothing can be checked: the song is named for readers and the note carries no
+NIP-73 tags (`song_verified` False).
+
+The feed is parsed with OnlyBoosts' feed.py (vendored, ob_engine.feed) from
+the RSS text build_rss_item_index already fetched, so a run reads the feed once.
+"""
+import hashlib
+import time
+
+import requests
+
+import ob_engine
+from boost_formatter import (
+    OUR_VALUE_ADDRESSES, LB_FEED_GUID, build_rss_item_index, resolve_item_guid,
+)
+
+feedmod = ob_engine.feed
+boostagram = ob_engine.boostagram
+
+# OnlyBoosts' figures (onlyboosts_boostbot.py, _amount_check).
+AMOUNT_TOLERANCE_MSAT = 2000
+AMOUNT_TOLERANCE_FRAC = 0.05
+
+PI_BASE = "https://api.podcastindex.org/api/1.0"
+
+
+def stated(info, tx=None):
+    """The app's own record of the boost, normalised by OnlyBoosts' reader, or
+    None: the keysend TLV read raw, or the BOLT11 descriptor the classifier
+    already fetched."""
+    if info.get("source") == "keysend":
+        rec = boostagram.keysend_record(tx or info.get("raw_tx") or {})
+        return boostagram.normalize(rec, "keysend") if rec else None
+    return info.get("descriptor")
+
+
+def show_feed(cache):
+    """The show's feed in feed.py's shape, parsed once per run, or None."""
+    if "ob_feed" not in cache:
+        build_rss_item_index(cache)
+        xml = cache.get("rss_xml")
+        try:
+            cache["ob_feed"] = feedmod.parse(xml.encode("utf-8")) if xml else None
+        except feedmod.FeedUnavailable as e:
+            print(f"  [warn] song splits unreadable: {e}")
+            cache["ob_feed"] = None
+    return cache["ob_feed"]
+
+
+def our_share(feed, item, split):
+    """The fraction of a boost our addresses receive with `split` playing."""
+    return sum(feedmod.show_share(feed, item, split, a) for a in OUR_VALUE_ADDRESSES)
+
+
+def _landed(feed, item, split, total, ours):
+    share = our_share(feed, item, split)
+    expected = total * share
+    return share > 0 and abs(ours - expected) <= max(AMOUNT_TOLERANCE_MSAT, AMOUNT_TOLERANCE_FRAC * expected)
+
+
+def place(info, cache, tx=None):
+    """Read the song this boost was made during onto `info`:
+
+      played         the split playing, paid or not (the duplicate search
+                     looks under its feed either way), else None
+      song           the split the note names, else None
+      song_verified  True when our leg showed the song's share was paid
+      song_why       what was decided, for the log
+    """
+    info.update(played=None, song=None, song_verified=False, song_why="")
+    if info.get("show_level"):
+        return info
+    b = stated(info, tx)
+    if not b:
+        return info
+    guid = resolve_item_guid(info, cache)
+    feed = show_feed(cache)
+    item = (feed or {}).get("items", {}).get(guid) if guid else None
+    if not item or not item.get("splits"):
+        return info
+    if b.get("remote_item_guid"):
+        split = feedmod.split_for_remote(item, b.get("remote_feed_guid"), b["remote_item_guid"])
+        if split is None:
+            info["song_why"] = f"remote item {b['remote_item_guid']} is not in the episode's splits"
+            return info
+    else:
+        split = feedmod.split_at(item, b.get("position"))
+        if split is None:
+            return info
+    info["played"] = split
+    if not (split.get("feed_guid") and split.get("item_guid")) or split["item_guid"] == guid:
+        info["song_why"] = "the split names no other item"
+        return info
+
+    total, ours = b.get("value_msat_total"), int(info.get("our_msats") or 0)
+    if not total:
+        info.update(song=split, song_why="no total stated: the song is named for readers, unverified")
+    elif _landed(feed, item, split, total, ours):
+        info.update(song=split, song_verified=True,
+                    song_why=f"our leg is the show's share with the song at {split['remote_pct']:g}%")
+    elif _landed(feed, item, None, total, ours):
+        info["song_why"] = "the show's whole share landed during the song: a boost to the show"
+    else:
+        info.update(song=split, song_why=(f"our leg ({ours} msat) is neither the show's share in the "
+                                          f"song nor its whole share of {total}: unverified"))
+    return info
+
+
+def _pi_get(path, params, key, secret, timeout=15):
+    epoch = str(int(time.time()))
+    headers = {"X-Auth-Date": epoch, "X-Auth-Key": key,
+               "Authorization": hashlib.sha1((key + secret + epoch).encode()).hexdigest(),
+               "User-Agent": "LocalBitcoiners-BoostBot/1.0"}
+    r = requests.get(f"{PI_BASE}/{path}", params=params, headers=headers, timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+def song_line(info, config=None, cache=None, pi_get=_pi_get):
+    """'🎵 <title>' for the song `info` names, '🎵 <title> - <artist>' from
+    Podcast Index when the remoteItem carries no title, or None."""
+    song = info.get("song")
+    if not song:
+        return None
+    if (song.get("title") or "").strip():
+        return f"🎵 {song['title'].strip()}"
+    store = cache.setdefault("song_titles", {}) if cache is not None else {}
+    k = (song["feed_guid"], song["item_guid"])
+    if k not in store:
+        store[k] = None
+        key = (config or {}).get("LOCAL_BITCOINERS_INDEX_KEY")
+        secret = (config or {}).get("LOCAL_BITCOINERS_INDEX_SECRET")
+        if key and secret:
+            try:
+                ep = (pi_get("episodes/byguid", {"guid": song["item_guid"], "podcastguid": song["feed_guid"]},
+                             key, secret) or {}).get("episode") or {}
+                title = (ep.get("title") or "").strip()
+                artist = (ep.get("feedAuthor") or ep.get("author") or "").strip()
+                if title:
+                    store[k] = f"🎵 {title}" + (f" - {artist}" if artist else "")
+            except Exception as e:
+                print(f"  [song] no title for {song['item_guid'][:12]}...: {type(e).__name__}")
+    return store[k]
+
+
+def song_tags(info):
+    """The song's pair, last and with no `k`, for a note that already names
+    the show and the episode; [] when no song is named."""
+    song = info.get("song")
+    if not song:
+        return []
+    return [["i", f"podcast:guid:{song['feed_guid']}"], ["i", f"podcast:item:guid:{song['item_guid']}"]]
+
+
+def song_record(info, covering_id, cache=None):
+    """state_songs.json's record for a boost another note covers (Fountain's
+    names the episode alone), in OnlyBoosts' shape, or None. Their collector
+    credits the song from it (split_credit's `wallet` method)."""
+    song = info.get("song")
+    episode = resolve_item_guid(info, cache)
+    if not song or not covering_id or not episode:
+        return None
+    return {"payment_hash": info["payment_hash"], "settled_at": info["settled_at"],
+            "host_feed": LB_FEED_GUID, "host_item": episode,
+            "track_feed": song["feed_guid"], "track_item": song["item_guid"],
+            "pct": song["remote_pct"]}

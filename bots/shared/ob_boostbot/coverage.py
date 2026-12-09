@@ -362,12 +362,14 @@ def verify_before_claim(info, scope, relays=None, query_relay=None, fetch=fetch_
         return None, f"OnlyBoosts unreachable on re-check ({e})"
     match, how = find_match(fresh, info, settled, scope)
     if match:
+        info["covered_by"] = match["id"]
         return False, f"indexed since the batch query (matched on {how}, {match['id'][:12]}...)"
     if relays and query_relay:
         ev, why = relay_note_for(info, settled, scope, relays, query_relay)
         if ev and ev.get("id") == "truncated":
             return None, why
         if ev:
+            info["covered_by"] = ev["id"]
             return False, f"a note for this boost is on Nostr but not indexed — {why}"
     return True, "no note for this boost on the index or the relays"
 
@@ -395,6 +397,7 @@ def decide(info, records, now_ts, scope, consumed=None):
     if match:
         if consumed is not None:
             consumed.add(match["id"])
+        info["covered_by"] = match["id"]      # the song record (state_songs.json) needs it
         who = ((match.get("client_app") or {}).get("id") or match.get("client") or "unknown client")
         return "skip", f"already indexed via {who} (matched on {how}, {match['id'][:12]}...)"
     if age < hold_window:
