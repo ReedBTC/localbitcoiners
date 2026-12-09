@@ -42,6 +42,7 @@ the RSS text build_rss_item_index already fetched, so a run reads the feed once.
 """
 import hashlib
 import time
+import xml.etree.ElementTree as ET
 
 import requests
 
@@ -58,6 +59,8 @@ AMOUNT_TOLERANCE_MSAT = 2000
 AMOUNT_TOLERANCE_FRAC = 0.05
 
 PI_BASE = "https://api.podcastindex.org/api/1.0"
+ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+MAX_SONG_FEED_BYTES = 4 * 1024 * 1024
 
 
 def stated(info, tx=None):
@@ -203,6 +206,56 @@ def song_line(info, config=None, cache=None, pi_get=_pi_get):
             except Exception as e:
                 print(f"  [song] no title for {song['item_guid'][:12]}...: {type(e).__name__}")
     return store[k]
+
+
+def _song_feed_item(feed_url, item_guid, get=requests.get):
+    """(title, artist) for `item_guid` in the song's own feed, either None:
+    the item's <title>, and its itunes:author else the channel's (the rule
+    LB-web's /api/song uses, functions/_shared/song-splits.js readSongItem)."""
+    r = get(feed_url, timeout=15, headers={"User-Agent": "LocalBitcoiners-BoostBot/1.0"})
+    r.raise_for_status()
+    if len(r.content) > MAX_SONG_FEED_BYTES:
+        raise ValueError("song feed too large")
+    ch = ET.fromstring(r.content).find("channel")
+    if ch is None:
+        return None, None
+    channel_artist = (ch.findtext(f"{ITUNES}author") or "").strip() or None
+    for it in ch.findall("item"):
+        if (it.findtext("guid") or "").strip() == item_guid:
+            title = (it.findtext("title") or "").strip() or None
+            artist = (it.findtext(f"{ITUNES}author") or "").strip() or channel_artist
+            return title, artist
+    return None, channel_artist
+
+
+def song_meta(song, cache=None, get=requests.get):
+    """The wall record's song fields for a named song (OnlyBoosts' card line,
+    "During <title> by <artist>"): `song_item_guid`, `song_feed_guid`,
+    `song_title` (the title ALONE: the remoteItem's title attribute, else the
+    song feed item's <title>; never the 🎵 text, which carries " - artist"
+    when it came from Podcast Index) and `song_artist` (absent when unknown).
+    A song feed that does not answer costs the title and artist, never the
+    guids. Cached per run by feed URL and item."""
+    if not song or not (song.get("item_guid") and song.get("feed_guid")):
+        return {}
+    store = cache.setdefault("song_meta", {}) if cache is not None else {}
+    k = (song.get("feed_url"), song["item_guid"])
+    if k not in store:
+        title = artist = None
+        if song.get("feed_url"):
+            try:
+                title, artist = _song_feed_item(song["feed_url"], song["item_guid"], get)
+            except Exception as e:
+                print(f"  [song] {song['feed_url'][:60]} unreadable: {type(e).__name__}")
+        store[k] = (title, artist)
+    title, artist = store[k]
+    title = (song.get("title") or "").strip() or title
+    out = {"song_item_guid": song["item_guid"], "song_feed_guid": song["feed_guid"]}
+    if title:
+        out["song_title"] = title
+    if artist:
+        out["song_artist"] = artist
+    return out
 
 
 def song_tags(info):
