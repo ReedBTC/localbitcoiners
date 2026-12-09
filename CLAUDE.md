@@ -1200,6 +1200,18 @@ track for 3:31). OnlyBoosts' contract (OB-back, 2026-12-09), in
   only (`Look.view`). `coverage_audit.py` adds the records under each song
   feed whose note the relays hold under LB's guid (`with_song_records`), or
   every song-time claim reads as an INDEX GAP plus an UNCOVERED.
+- **The ledger books the song's share in `song_sats`** (sats-log, Reed
+  2026-12-09: tracked, not shown on the site). The six split columns sum to
+  `total_sats`: `song_sats` is remotePercentage of it and the five house
+  columns share the rest in the show's proportions (`split_source` ends
+  `+song(97)`). `ledger_song_pct` decides: another app's song only when
+  verified; a website boost when the booster picked the song and the
+  receipt names it or never came (held an hour for it,
+  `SONG_RECEIPT_HOLD_SEC`). A row written before the column has it blank,
+  read as 0 by the snapshot; blank must never fail the snapshot, or every
+  row in the ledger is re-split at today's feed. The stats page sums the five
+  house columns and `total_sats` as gross, so it needs no change; `song_sats`
+  is in `sats.json` for whoever wants it.
 - **A covered boost made during a song goes in `state_songs.json`** beside
   the bot (gitignored), keyed by the covering note's id, in OnlyBoosts' shape
   (`song_record`): Fountain's note names the episode alone, and their

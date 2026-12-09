@@ -98,6 +98,7 @@ from nostr_utils import (
 )
 from collector_common import push_file_to_vps
 import lnbits_source
+import songs
 
 # --- Config ---
 CREDENTIALS_FILE = Path.home() / ".config/nostr-bots/credentials.env"
@@ -213,13 +214,19 @@ CSV_COLUMNS = [
     "total_sats_method",  # how total_sats was derived — see derive_total_method()
     "message",         # user-typed boost message; newlines collapsed to literal \n
     # Value-split breakdown — calculated (not measured) by applying
-    # data/value-splits.csv to total_sats per the row's (scope, era). The five
+    # data/value-splits.csv to total_sats per the row's (scope, era). The six
     # sum to total_sats. Blank when no split rule matches the row.
     "reed_sats",
     "rev_sats",
     "aquafox_sats",
     "guests_sats",
     "fountain_sats",
+    # A boost made during a song (a value time split, Ep. 040 on): the song's
+    # share, remotePercentage of total_sats; the five above share the rest in
+    # the show's proportions. 0 on every other row, blank on rows written
+    # before the column existed. Tracked, not shown on the site (Reed,
+    # 2026-12-09). See ledger_song_pct().
+    "song_sats",
     # Audit split for website boosts: the portion of total_sats that landed on
     # UNCERTAIN legs (payment couldn't be confirmed — credited as successful per
     # policy, but kept separate here so we can reconcile/audit later). 0 for
@@ -619,7 +626,7 @@ def _coerce_json_value(col, raw):
     if raw == "" or raw is None:
         return None
     if col in ("total_sats", "our_sats", "reed_sats", "rev_sats",
-               "aquafox_sats", "guests_sats", "fountain_sats", "uncertain_sats"):
+               "aquafox_sats", "guests_sats", "fountain_sats", "song_sats", "uncertain_sats"):
         return int(raw)
     if col == "divisor":
         return float(raw)
@@ -694,7 +701,38 @@ def write_sats_json():
 # the two implementations in agreement.
 # ---------------------------------------------------------------------------
 
-SPLIT_COLUMNS = ["reed_sats", "rev_sats", "aquafox_sats", "guests_sats", "fountain_sats"]
+SPLIT_COLUMNS = ["reed_sats", "rev_sats", "aquafox_sats", "guests_sats", "fountain_sats", "song_sats"]
+
+# How long a website boost of a song waits for its boost_receipt, which says
+# whether the song's leg landed (see ledger_song_pct). The publisher's figure
+# for a receipt's share note.
+SONG_RECEIPT_HOLD_SEC = 3600
+
+
+def ledger_song_pct(info):
+    """The song's percentage of this boost for the ledger, or None.
+
+    Another app's boost: the song songs.place named AND verified (our leg was
+    the show's in-song share of a stated total). An unverified song (no total,
+    or a leg that fits neither share) books as the show's, as before: its
+    total_sats is itself a reconstruction from our leg.
+
+    A website boost: the booster picked the song (the per-leg 30078) and the
+    receipt names it, or no receipt ever came (the pick is the best reading;
+    the site refuses the song option before paying when the wallet cannot
+    keysend). A receipt that names no song means the song's leg failed: the
+    show's split of what landed."""
+    song = info.get("song")
+    if info.get("source") == "website":
+        pick = info.get("site_song_intent")
+        if not pick or not info.get("played"):
+            return None
+        if info.get("site_receipts") and not info.get("song_verified"):
+            return None
+        return info["played"]["remote_pct"]
+    if song and info.get("song_verified"):
+        return song["remote_pct"]
+    return None
 
 # Era-3 boundary: from this moment on, each episode's split lives in its
 # own <podcast:value> item block in the RSS feed. Boosts settling at/after
@@ -1035,6 +1073,8 @@ def snapshot_existing_splits(existing_rows):
         buckets = {}
         for c in SPLIT_COLUMNS:
             raw = row.get(c, "")
+            if (raw == "" or raw is None) and c == "song_sats":
+                raw = "0"          # a row written before the column existed
             if raw == "" or raw is None:
                 buckets = None
                 break
@@ -1076,6 +1116,7 @@ def apply_value_splits(rows, rss_blocks, csv_rules, snapshot=None):
     unmatched_nums = Counter()
     for row in rows:
         key = _row_split_key(row)
+        song_pct = row.pop("_song_pct", None)      # set by run_sats; never a column
         for c in SPLIT_COLUMNS:
             row[c] = ""
         row["split_source"] = ""
@@ -1115,6 +1156,11 @@ def apply_value_splits(rows, rss_blocks, csv_rules, snapshot=None):
                 num = row.get("episode_num", "") or "(show/blank)"
                 unmatched_nums[num] += 1
                 continue
+            if song_pct:
+                # During a song the show's recipients share what the song left.
+                pcts = {c: v * (100 - song_pct) / 100 for c, v in pcts.items()}
+                pcts["song_sats"] = song_pct
+                label = f"{label}+song({song_pct:g})"
             buckets = _apportion(total, pcts)
 
         for c, v in buckets.items():
@@ -1239,6 +1285,9 @@ def hold_reason(info, settled_at, now=None):
         # the feed still lacks it (_classify_castamatic_boost).
         return (f"episode not in the LB feed yet ({info.get('app_name') or 'Castamatic'} boost, "
                 f"item {info.get('item_guid') or '?'})")
+    if (info.get("source") == "website" and info.get("site_song_intent") and not info.get("site_receipts")
+            and tx_age_sec(settled_at, now) < SONG_RECEIPT_HOLD_SEC):
+        return "a boost of the song with no receipt yet: it says whether the song's leg landed"
     if info.get("feed_unverified") and tx_age_sec(settled_at, now) < FEED_UNVERIFIED_HOLD_SEC:
         return (f"show not confirmed ({info.get('app_name') or 'Fountain'} boost, episode "
                 f"{info.get('episode_id') or '?'}: not a known LB episode and its "
@@ -1368,6 +1417,8 @@ def run_sats(config, state, existing_boost_hashes, refused=None):
                 continue
 
             info = classify_lb_tx(tx, cache=cache)
+            if info:
+                songs.place(info, cache, tx)
             if not info:
                 if should_retry_later(cache, payment_hash, settled_at,
                                       WEBSITE_30078_RETRY_SEC):
@@ -1397,7 +1448,11 @@ def run_sats(config, state, existing_boost_hashes, refused=None):
                 held.append((settled_at, payment_hash, why_held))
                 continue
 
-            new_rows.append(info_to_row(info))
+            row = info_to_row(info)
+            song_pct = ledger_song_pct(info)
+            if song_pct:
+                row["_song_pct"] = song_pct      # apply_value_splits reads and drops it
+            new_rows.append(row)
             if payment_hash:
                 existing_boost_hashes.add(payment_hash)
 
@@ -2256,6 +2311,7 @@ def build_sats_zap_rows(zap_rows, relays, cache, neg_cache, now, retry_after=864
             "aquafox_sats":      our_sats,
             "guests_sats":       0,
             "fountain_sats":     0,
+            "song_sats":         0,
             "uncertain_sats":    0,
             "split_source":      "zap",
         })
