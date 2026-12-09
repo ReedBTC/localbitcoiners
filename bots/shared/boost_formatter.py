@@ -1254,6 +1254,7 @@ def build_rss_item_index(cache):
     num_index = {}
     try:
         rss = requests.get(RSS_FEED, timeout=10).text
+        cache["rss_xml"] = rss          # songs.show_feed parses it again for the time splits
         for item_xml in re.findall(r'<item>(.*?)</item>', rss, re.DOTALL):
             g = re.search(r'<guid[^>]*>([^<]+)</guid>', item_xml)
             if not g:
@@ -2969,6 +2970,10 @@ def format_note_from_info(info):
         if info["guests"]:
             line += " - Guest(s): " + " & ".join(f"nostr:{n}" for n in info["guests"])
         lines.append(line)
+        # A boost made during a song names it (songs.py). The website never
+        # sets this, so its show note stays byte-identical to this one.
+        if info.get("song_line"):
+            lines.append(info["song_line"])
 
     link = episode_page_url(info) or info["episode_url"]
     if link:

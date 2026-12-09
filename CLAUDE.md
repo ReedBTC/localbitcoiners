@@ -1095,6 +1095,40 @@ live together**. Things that fail silently if missed:
   `CLAIM_ESTIMATED_AMOUNTS = True` keeps the show's practice of tagging its
   best figure. Turning it off sends every estimated boost out PLAIN.
 
+**A boost made during a song names the song** (song-boosts, 2026-12-09;
+Ep. 040 carries the show's first `podcast:valueTimeSplit`, 97% to a Wavlake
+track for 3:31). OnlyBoosts' contract (OB-back, 2026-12-09), in
+`bots/shared/songs.py` with `test_songs.py` beside the bot; OnlyBoosts'
+`feed.py` is vendored with the engine. Things that fail silently if missed:
+
+- **The song's pair goes LAST, with no `k`, after the episode's.** A TAGGED
+  note during a song is the show pair and the episode pair with their `k`
+  tags, then `i podcast:guid:<song feed>` and `i podcast:item:guid:<song
+  item>`, then the claim tags; never more than two items, or OnlyBoosts'
+  split_credit credits nothing. The text gains a `🎵 <title>` line after the
+  🎙️ line (`🎵 <title> - <artist>` when Podcast Index supplied it); a failed
+  lookup costs the line, never the tags. The website's forms carry no
+  position, so a site-signed note never names a song and stays byte-identical.
+- **Which song, and whether it was paid.** The app's own record (the raw
+  keysend TLV, since Alby's decoded copy drops the remote guids, or the BOLT11
+  descriptor): `remote_item_guid` when sent, else the position inside a
+  window. With the total stated, our leg must be the show's share with the
+  song playing; the show's WHOLE share means the app paid the show alone (it
+  cannot read the song's block, or "pay the show instead"), and no song is
+  named. With no total, or a leg that fits neither, the song is named for
+  readers and the note goes out PLAIN (`song_verdict`).
+- **A note naming both is filed under the SONG** (the collector keeps the last
+  pair), so `podcast=<LB>` on the index never returns it. The bot's `Look`
+  also queries the index and sweeps the relays under the feed of each song
+  playing in the batch, and a boost is matched against its own song's notes
+  only (`Look.view`). `coverage_audit.py` adds the records under each song
+  feed whose note the relays hold under LB's guid (`with_song_records`), or
+  every song-time claim reads as an INDEX GAP plus an UNCOVERED.
+- **A covered boost made during a song goes in `state_songs.json`** beside
+  the bot (gitignored), keyed by the covering note's id, in OnlyBoosts' shape
+  (`song_record`): Fountain's note names the episode alone, and their
+  collector credits the song from this file.
+
 **The payment descriptor** (`read_boost_descriptor` /
 `apply_boost_descriptor` / `_classify_bolt11_boost` in
 `bots/shared/boost_formatter.py`, the engine's `boostagram` reader). An
