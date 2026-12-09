@@ -712,7 +712,8 @@ def main():
                 note_decision(published_events, ph, decision, why)
                 save_published(pe_file, published_events)
                 boost_wall.upsert(wall, boost_wall.build_record(
-                    event, info=info, standalone_id=info["share_note_id"]))
+                    event, info=info, standalone_id=info["share_note_id"],
+                    song=songs.song_meta(info.get("song"), cache)))
                 wall_dirty = True
             done(SITE, why, note_id=info["share_note_id"])
             if sess:
@@ -757,7 +758,8 @@ def main():
         pending.pop(ph, None)
         save_json(PENDING_FILE, pending)
         boost_wall.upsert(wall, boost_wall.build_record(
-            event, info=info, standalone_id=event["id"], donor=donor or None))
+            event, info=info, standalone_id=event["id"], donor=donor or None,
+            song=songs.song_meta(info.get("song"), cache)))
         wall_dirty = True
         done(decision, why, note_id=event["id"], nip73=decision == TAGGED,
              donor_note_id=donor.get("donor_note_id"), donor_match=donor.get("donor_match"))
@@ -783,6 +785,11 @@ def main():
         for u in unrouted:
             print(f"  {u['settled_at']} {u['payment_hash'][:12]}... {u['our_sats']:,} sats  "
                   f"{u['path']:13s} {(u['feed'] or u['feed_title'] or '?'):24s} {u['reason']}")
+
+    # The song's share comes from the ledger, which books a boost a few minutes
+    # after this bot sees it: filled on the first run that finds the row.
+    if not dry and wall and boost_wall.fill_song_sats(wall, boost_wall.ledger_rows() or {}):
+        wall_dirty = True
 
     if wall_dirty and not dry:
         if wall_was_empty and boost_wall.WALL_PATH.exists():

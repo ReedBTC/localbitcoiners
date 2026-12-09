@@ -384,6 +384,45 @@ def join_bare_replies(replies, rows):
     return pairs, unpaired
 
 
+_SONG_PCT_RE = re.compile(r"\+song\(([0-9.]+)\)")
+
+
+def backfill_song_fields(wall, sats_rows, cache=None):
+    """Give a record the song fields its ledger row says it has: a row whose
+    split_source ends `+song(P)` booked P% to a song, and the song is the
+    episode's value time split of that percentage, when exactly one split of
+    the episode has it. The bot writes the fields at publish; this is for the
+    records that predate them (Ep. 040's first song boosts, 2026-12-09) or
+    that the ledger pass made. Returns how many records took them."""
+    import songs
+    from boost_formatter import make_cache
+    cache = cache if cache is not None else make_cache()
+    feed = None
+    added = 0
+    for rec in wall.values():
+        if rec.get("song_item_guid") or not rec.get("payment_hash"):
+            continue
+        row = sats_rows.get(rec["payment_hash"]) or {}
+        m = _SONG_PCT_RE.search(row.get("split_source") or "")
+        if not m:
+            continue
+        if feed is None:
+            feed = songs.show_feed(cache) or {}
+        pct = float(m.group(1))
+        num = (row.get("episode_num") or "").zfill(3)
+        items = [it for it in (feed.get("items") or {}).values()
+                 if num and f"Ep. {num}" in (it.get("title") or "")]
+        splits = [sp for it in items for sp in it.get("splits") or [] if abs(sp["remote_pct"] - pct) < 0.01]
+        uniq = {(sp["feed_guid"], sp["item_guid"]): sp for sp in splits if sp.get("item_guid")}
+        if len(uniq) != 1:
+            print(f"  [warn] {rec['payment_hash'][:12]}… booked {pct:g}% to a song; "
+                  f"{len(uniq)} splits of Ep. {num} match, so the record names none")
+            continue
+        rec.update(songs.song_meta(next(iter(uniq.values())), cache))
+        added += 1
+    return added
+
+
 def boost_rows_of(sats_rows):
     return {ph: r for ph, r in sats_rows.items() if r.get("kind") == "boost"}
 
@@ -716,6 +755,15 @@ def main():
         if args.report:
             Path(args.report).write_text(json.dumps(report, indent=1, ensure_ascii=False))
             print(f"  review list → {args.report}")
+
+    # Song boosts: the song's guids and title on records the bot wrote before
+    # the fields existed (or the ledger pass made), and the song's share from
+    # the ledger on every record that names a song.
+    print("\nSong pass — the song a boost was made during")
+    n = backfill_song_fields(wall, sats_rows)
+    print(f"  {n} records took the song their ledger row booked")
+    n = boost_wall.fill_song_sats(wall, sats_rows)
+    print(f"  {n} records took the song's share from the ledger")
 
     # The file's invariant, before anything is written, pushed or recorded:
     # one record per payment, a booster's note on one record. The note half

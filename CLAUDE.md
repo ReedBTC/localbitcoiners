@@ -1227,6 +1227,16 @@ track for 3:31). OnlyBoosts' contract (OB-back, 2026-12-09), in
   row in the ledger is re-split at today's feed. The stats page sums the five
   house columns and `total_sats` as gross, so it needs no change; `song_sats`
   is in `sats.json` for whoever wants it.
+- **A wall record names its song** (for the card's "During <title> by
+  <artist>" line, LB-web 2026-12-09): `song_item_guid`, `song_feed_guid`,
+  `song_title` (the title alone, never the 🎵 text) and `song_artist`
+  (`songs.song_meta`: the remoteItem's title, else the song feed item's;
+  the item's itunes:author else the channel's), written by the bot when the
+  note names a song, and by the build's `backfill_song_fields` from a ledger
+  row whose `split_source` ends `+song(P)`. `song_sats` and `show_sats`
+  come from the ledger only (`fill_song_sats`, every bot run and every
+  build), sum to its `total_sats`, and are absent when it booked no song
+  share (a song named for readers only).
 - **A covered boost made during a song goes in `state_songs.json`** beside
   the bot (gitignored), keyed by the covering note's id, in OnlyBoosts' shape
   (`song_record`): Fountain's note names the episode alone, and their
