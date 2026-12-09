@@ -21,8 +21,13 @@ split naming that item), else its position inside a split's window. Both come
 from the app's own record of the boost (a remote item equal to the episode
 itself, BoostMeBuddy's habit, counts as none sent): the raw keysend TLV (Alby's decoded
 copy drops the remote guids) or a BOLT11 boost's `x-rss-payment` descriptor.
-A website boost has neither, so the site's note never names a song and stays
-byte-identical to the bot's.
+A website boost has no position: the booster picks the episode or the song
+in the boost form (Reed, 2026-12-09), and the site stamps the pick on every
+leg's kind 30078 (remote_feed_guid / remote_item_guid / remote_pct, the
+INTENT) and, only when the song's leg landed, on the boost_receipt with the
+🎵 text it printed (remote_title, the OUTCOME). The bot names the song when
+the receipt does and our leg is the show's in-song share; with no receipt yet
+it names it for readers, PLAIN, as with any unverified song.
 
 ⚠️ THE MONEY DECIDES WHETHER THE SONG WAS PAID. An app that cannot read the
 song's value block, or a listener who picks "pay the show instead", pays the
@@ -59,6 +64,12 @@ def stated(info, tx=None):
     """The app's own record of the boost, normalised by OnlyBoosts' reader, or
     None: the keysend TLV read raw, or the BOLT11 descriptor the classifier
     already fetched."""
+    if info.get("source") == "website":
+        pick = info.get("site_song_intent")
+        if not pick:
+            return None
+        return {"remote_feed_guid": pick["feed_guid"], "remote_item_guid": pick["item_guid"],
+                "position": None, "value_msat_total": info.get("intended_msats") or None}
     if info.get("source") == "keysend":
         rec = boostagram.keysend_record(tx or info.get("raw_tx") or {})
         return boostagram.normalize(rec, "keysend") if rec else None
@@ -125,6 +136,19 @@ def place(info, cache, tx=None):
         info["song_why"] = "the split names no other item"
         return info
 
+    if info.get("source") == "website":
+        pct = (info.get("site_song_intent") or {}).get("pct")
+        if pct is not None and abs(pct - split["remote_pct"]) > 0.01:
+            print(f"  [song] the site says {pct:g}%, the feed {split['remote_pct']:g}%; the feed's figure stands")
+        named = info.get("site_song_named")
+        if not info.get("site_receipts"):
+            info.update(song=split, song_why="the song was picked and no receipt is on the relays yet: "
+                                             "named for readers, unverified")
+            return info
+        if not named or named["item_guid"] != split["item_guid"]:
+            info["song_why"] = "the song was picked and its leg did not land (the receipt names no song)"
+            return info
+
     total, ours = b.get("value_msat_total"), int(info.get("our_msats") or 0)
     if not total:
         info.update(song=split, song_why="no total stated: the song is named for readers, unverified")
@@ -155,6 +179,11 @@ def song_line(info, config=None, cache=None, pi_get=_pi_get):
     song = info.get("song")
     if not song:
         return None
+    # The site prints its own line and stamps the text on the receipt; the
+    # same words keep the bot's fallback note identical to the site's.
+    stated_title = ((info.get("site_song_named") or {}).get("title") or "").strip()
+    if stated_title and "\n" not in stated_title and "\r" not in stated_title and len(stated_title) <= 200:
+        return f"🎵 {stated_title}"
     if (song.get("title") or "").strip():
         return f"🎵 {song['title'].strip()}"
     store = cache.setdefault("song_titles", {}) if cache is not None else {}
