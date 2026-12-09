@@ -33,6 +33,7 @@ import {
   ledgerCardOf,
 } from '/assets/js/boost-record.js'
 import { metaRowOf } from '/assets/js/boost-card-meta.js'
+import { songLineOf } from '/assets/js/boost-song-line.js'
 // The site-wide person-click rule (supporters wall, stats lists, the feeds):
 // OnlyBoosts page when they have one, copy npub otherwise. ready() must have
 // resolved before a card is built, so fetchBoostThread awaits it alongside
@@ -1170,6 +1171,32 @@ export function renderNoteCard(ev, { isRoot = false, hideEpisode = false } = {})
       strip.appendChild(show)
     }
     card.appendChild(strip)
+  }
+
+  // A boost made during a song: "During <song> by <artist> · 97 to the song
+  // · 3 to the show", OnlyBoosts' second line (boost-song-line.js), on every
+  // page these cards render on.
+  const songLine = songLineOf(meta)
+  if (songLine) {
+    const line = document.createElement('div')
+    line.className = 'note-song'
+    line.appendChild(document.createTextNode('During '))
+    if (songLine.title) {
+      const t = document.createElement(songLine.href ? 'a' : 'span')
+      t.className = 'note-song-title'
+      t.textContent = songLine.title
+      if (songLine.href) {
+        t.href = songLine.href
+        t.target = '_blank'
+        t.rel = 'noopener noreferrer'
+      }
+      line.appendChild(t)
+    } else {
+      line.appendChild(document.createTextNode('a song'))
+    }
+    if (songLine.artist) line.appendChild(document.createTextNode(` by ${songLine.artist}`))
+    if (songLine.split) line.appendChild(document.createTextNode(` · ${songLine.split}`))
+    card.appendChild(line)
   }
 
   const body = document.createElement('div')

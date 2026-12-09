@@ -891,6 +891,20 @@ the rules below. Things that fail silently if missed:
   leg landed and the bots cover the boost as an episode boost. If only the
   show-key note named the song while the booster's did not, OnlyBoosts
   would count the boost twice. `amount` stays the whole boost.
+- **A song boost's card says so on its second line** (Reed, 2026-12-09:
+  OnlyBoosts' card "clearly says what song was boosted"): "During <song> by
+  <artist> · 97 to the song · 3 to the show" under the meta row, on every
+  page the cards render on (`boost-song-line.js#songLineOf`, a NEW module for
+  the cached-export reason; `.note-song` in `boosts-thread.css`; cases in
+  `test-boost-card-meta.mjs`). It reads the wall record alone, which the bots
+  write: `song_item_guid` (required; the title links to the song's
+  OnlyBoosts page), `song_feed_guid`, `song_title` (the title alone, never
+  "title - artist"), `song_artist`, and `song_sats`, the ledger's booking of
+  the song's share, present only when it was booked. Without `song_sats` the
+  line names the song and prints no division; the show's figure is the
+  record's `sats` less `song_sats`, which holds because a wall record's
+  `sats` is the boost's total. Never read the 🎵 line of the shown note for
+  this.
 - **`/ep###` strips time splits before reading the splits**
   (`_middleware.js#stripTimeSplits`): a window of inline recipients (a
   guest's share for part of an episode) would otherwise be paid on every
