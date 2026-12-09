@@ -410,10 +410,62 @@ def test_hold_unsettled_boosts():
          sl.classify_lb_tx, sl.info_to_row) = saved
 
 
+def test_song_column():
+    """A boost made during a song books the song's share in song_sats and the
+    show's columns share the rest; no row written before the column is
+    re-split because its song_sats is blank."""
+    print("song_sats: the song's share of a boost made during a song")
+    blocks = {"040": [{"address": "reed@getalby.com", "weight": 33},
+                      {"address": "revhodl@minibits.cash", "weight": 33},
+                      {"address": "lb_v4v@getalby.com", "weight": 34}]}
+    base = {"settled_at": "2026-12-09T21:00:00Z", "source": "website", "kind": "boost",
+            "episode_num": "040", "show_level": "false", "total_sats": 1000}
+    song = dict(base, payment_hash="a" * 64, _song_pct=97.0)
+    plain = dict(base, payment_hash="b" * 64)
+    sl.apply_value_splits([song, plain], blocks, [], {})
+    check("97% of the boost is the song's", song["song_sats"] == 970)
+    check("the show's three share the 3% at 33/33/34",
+          (song["reed_sats"], song["rev_sats"], song["aquafox_sats"]) == (10, 10, 10))
+    check("the six columns sum to total_sats", sum(song[c] for c in sl.SPLIT_COLUMNS) == 1000)
+    check("the label says so", song["split_source"] == "rss(episode_040)+song(97)")
+    check("the transient key never reaches the CSV", "_song_pct" not in song)
+    check("a boost while the show talks: song_sats 0", plain["song_sats"] == 0 and plain["reed_sats"] == 330)
+    old = dict(base, payment_hash="c" * 64, reed_sats="330", rev_sats="330", aquafox_sats="340",
+               guests_sats="0", fountain_sats="0", song_sats="", split_source="rss(episode_040)")
+    snap = sl.snapshot_existing_splits([old])
+    check("a row from before the column keeps its snapshot", ("hash", "c" * 64) in snap)
+    row = dict(base, payment_hash="c" * 64)
+    sl.apply_value_splits([row], {"040": blocks["040"][:1]}, [], snap)
+    check("and is carried forward, not re-split at today's feed",
+          row["reed_sats"] == 330 and row["song_sats"] == 0 and row["split_source"] == "rss(episode_040)")
+    check("zap rows carry song_sats 0", '"song_sats":         0' in Path(sl.__file__).read_text())
+    check("song_sats is in the CSV and read as a number in the JSON",
+          "song_sats" in sl.CSV_COLUMNS and sl._coerce_json_value("song_sats", "970") == 970)
+
+    played = {"remote_pct": 97.0, "feed_guid": "f", "item_guid": "s"}
+    check("another app: a verified song counts",
+          sl.ledger_song_pct({"source": "keysend", "song": played, "song_verified": True}) == 97.0)
+    check("another app: an unverified song books as the show's",
+          sl.ledger_song_pct({"source": "keysend", "song": played, "song_verified": False}) is None)
+    web = {"source": "website", "site_song_intent": {"pct": 97.0}, "played": played}
+    check("website: the receipt names it", sl.ledger_song_pct(dict(web, site_receipts=True, song_verified=True)) == 97.0)
+    check("website: the receipt names no song (its leg failed)",
+          sl.ledger_song_pct(dict(web, site_receipts=True, song_verified=False)) is None)
+    check("website: no receipt ever came, the pick stands", sl.ledger_song_pct(dict(web, site_receipts=False)) == 97.0)
+    check("website: the episode picked", sl.ledger_song_pct({"source": "website", "played": None}) is None)
+    from datetime import datetime, timedelta, timezone
+    young = "2026-12-09T21:00:00Z"
+    t0 = datetime(2026, 12, 9, 21, 0, 0, tzinfo=timezone.utc)
+    check("website song with no receipt is held while young",
+          sl.hold_reason(dict(web, site_receipts=False), young, now=t0 + timedelta(minutes=1)) is not None)
+    check("and booked once the hour is up",
+          sl.hold_reason(dict(web, site_receipts=False), young, now=t0 + timedelta(minutes=70)) is None)
+
+
 def main():
     for t in (test_stream_gate, test_write_unrouted, test_channel_block_bucket_map,
               test_website_override_mirror, test_hub_guard,
-              test_reconcile_episode_ids, test_hold_unsettled_boosts):
+              test_reconcile_episode_ids, test_hold_unsettled_boosts, test_song_column):
         t()
         print()
     if FAILURES:
