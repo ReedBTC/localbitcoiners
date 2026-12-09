@@ -21,8 +21,7 @@ import { lockBodyScroll, unlockBodyScroll } from '../lib/scrollLock.js'
 import { useModalTransition } from '../lib/useModalTransition.js'
 import MultiLegBoostForm from './MultiLegBoostForm.jsx'
 import ConfirmLeaveOverlay from './ConfirmLeaveOverlay.jsx'
-import SongChoice from './SongChoice.jsx'
-import { combineTimeSplit } from '../lib/songBoost.js'
+import { combineTimeSplit, songBoostNote, SONG_UNAVAILABLE_NOTE } from '../lib/songBoost.js'
 
 const EPISODE_SHARE_TAGLINE = 'Posts a kind 1 note to your followers — the episode + your message + a link back here.'
 
@@ -58,14 +57,14 @@ export default function EpisodeBoostModal({
   // leg honestly otherwise. The form therefore renders immediately.
   const resolvedBundle = splitsBundle || null
 
-  // The songs this episode plays that a boost can pay (Reed, 2026-12-09: the
-  // booster picks the episode or the song; the player is never read). Read
-  // once when the modal opens and frozen there: the window, its share and the
-  // song's block come from the feeds now, and the screen, the splits and the
-  // pre-signed note then all describe what gets paid. A failed lookup is no
-  // choice, and the episode boosts as it always has.
+  // The songs this episode plays that a boost can pay. Reed, 2026-12-09: the
+  // booster picks with the button, "Boost Episode" or "Boost Song", and the
+  // player is never read. Read once when the modal opens and frozen there:
+  // the window, its share and the song's block come from the feeds now, and
+  // the screen, the legs and the pre-signed note then all describe what gets
+  // paid. A failed lookup is no song button, and the episode boosts as it
+  // always has.
   const [songs, setSongs] = useState(null)
-  const [pick, setPick] = useState('')
   useEffect(() => {
     const guid = String(episode?.guid || '').trim()
     if (!guid) { setSongs([]); return }
@@ -76,24 +75,32 @@ export default function EpisodeBoostModal({
       .catch(() => { if (!cancelled) setSongs([]) })
     return () => { cancelled = true }
   }, [episode?.guid])
-  const song = pick ? (songs || []).find((s) => s.itemGuid === pick && s.value) || null : null
-  // One payment, two blocks: the song's at its share, the show's at the rest.
-  const songBundle = useMemo(
-    () => (song && resolvedBundle ? combineTimeSplit(resolvedBundle, song.value, song.pct) : null),
-    [song, resolvedBundle],
-  )
-  const boostBundle = songBundle || resolvedBundle
-  // The song rides the boost as `episodeMeta.song`: payAllLegs, the receipts
-  // and both notes read it there (songBoost.js has the contract).
-  const boostEpisode = useMemo(() => (songBundle
-    ? {
-        ...episode,
-        song: {
-          feedGuid: song.feedGuid, itemGuid: song.itemGuid, pct: song.pct, start: song.start,
-          line: song.line || '', title: song.title || '', artist: song.artist || '',
-        },
+  // One Boost Song button per song: one payment, two blocks (the song's at its
+  // share, the show's at the rest), and the song riding the boost as
+  // `episodeMeta.song`, where payAllLegs, the receipts and both notes read it
+  // (songBoost.js has the contract). A song whose block could not be read
+  // keeps a disabled button and says why.
+  const songPlans = useMemo(() => {
+    const list = Array.isArray(songs) ? songs : []
+    return list.map((s) => {
+      const label = list.length === 1 ? 'Boost Song' : `Boost “${s.title || 'Song'}”`
+      const bundle = s.value && resolvedBundle ? combineTimeSplit(resolvedBundle, s.value, s.pct) : null
+      return {
+        key: `song:${s.itemGuid}`,
+        label,
+        available: !!bundle,
+        bundle,
+        meta: bundle ? {
+          ...episode,
+          song: {
+            feedGuid: s.feedGuid, itemGuid: s.itemGuid, pct: s.pct, start: s.start,
+            line: s.line || '', title: s.title || '', artist: s.artist || '',
+          },
+        } : null,
+        note: bundle ? songBoostNote(s, label) : SONG_UNAVAILABLE_NOTE,
       }
-    : episode), [songBundle, song, episode])
+    })
+  }, [songs, resolvedBundle, episode])
 
   // Resolve every payable recipient's LNURL endpoint in parallel as soon as
   // the resolved bundle is ready. By the time the user finishes typing the
@@ -126,7 +133,7 @@ export default function EpisodeBoostModal({
   }, [])
 
   const epLabel = episode?.number ? `Ep. ${String(episode.number).padStart(3, '0')}` : 'Episode'
-  const headerTitle = songBundle ? '⚡ Boost Song' : `⚡ Boost ${epLabel}`
+  const headerTitle = `⚡ Boost ${epLabel}`
 
   // The GIF picker lies over this card (MultiLegBoostForm portals it here),
   // and while it is open the header and the body under it are `inert`. An
@@ -164,12 +171,12 @@ export default function EpisodeBoostModal({
             {resolvedBundle ? (
               <MultiLegBoostForm
                 user={user}
-                splitsBundle={boostBundle}
-                episodeMeta={boostEpisode}
+                splitsBundle={resolvedBundle}
+                episodeMeta={episode}
                 presets={[420, 2100, 3333, 6969]}
                 shareTagline={EPISODE_SHARE_TAGLINE}
-                buttonLabel={songBundle ? 'Boost Song' : 'Boost Episode'}
-                lead={<SongChoice songs={songs} pick={song ? pick : ''} onPick={setPick} />}
+                buttonLabel="Boost Episode"
+                songPlans={songPlans}
                 lnurlCache={lnurlCache}
                 subtitle={episode?.title || null}
                 onCancelled={requestClose}

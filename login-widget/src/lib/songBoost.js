@@ -112,3 +112,35 @@ export function songReceiptTags(song) {
   if (tags.length && songLine(song)) tags.push(['remote_title', song.line.trim()])
   return tags
 }
+
+function clock(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const sec = String(s % 60).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
+}
+
+function pctText(n) {
+  const v = Number(n)
+  return Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, '')
+}
+
+/**
+ * The line under the Boost Song button: what the button pays, stated before
+ * the press (Reed, 2026-12-09: "list that caveat about 97% to the artist").
+ * `label` is the button's own name, so the line reads against it.
+ */
+export function songBoostNote(song, label = 'Boost Song') {
+  const name = song?.title ? `“${song.title}”` : 'the song'
+  const by = song?.artist ? ` by ${song.artist}` : ''
+  const at = Number.isFinite(Number(song?.start)) ? ` (played at ${clock(song.start)})` : ''
+  const showPct = 100 - Number(song?.pct)
+  const split = showPct > 0
+    ? `${pctText(song.pct)}% goes to the artist and ${pctText(showPct)}% to the show`
+    : 'all of it goes to the artist'
+  return `${label} pays ${name}${by}${at}; ${split}.`
+}
+
+/** The line for a song whose payment details could not be read. */
+export const SONG_UNAVAILABLE_NOTE = 'The song’s payment details couldn’t be read right now, so it can’t be boosted. The episode can.'

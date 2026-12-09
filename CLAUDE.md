@@ -837,9 +837,14 @@ Reed, 2026-12-09: since Ep. 040 the feed carries `podcast:valueTimeSplit`
 windows (Ep. 040: a Wavlake track at 7235 s for 211 s, 97% to the song), and
 "since not many people come to our site to listen … in the boost modal we just
 ask them if they want to boost the episode (normal episode splits) or the song
-(the value time split for the song)." So the episode boost modal
-(`EpisodeBoostModal` + `SongChoice.jsx`) asks; the player is never read, and
-the episode is the default. OB-web advised on the design (their song boosts,
+(the value time split for the song)." The choice is the button (Reed, the
+same day, after seeing a toggle above the form): "Boost Episode" and beside it
+"Boost Song" (`songPlans`, built by `EpisodeBoostModal`, rendered by
+`MultiLegBoostForm`), with the division stated under the pair
+(`songBoostNote`). The player is never read. A press carries its own plan
+(`handleBoost(plan)`), the wallet resume pays the button that was pressed
+(`pressedPlanRef`), and a retry reports under the plan its boost paid
+(`runMetaRef`). OB-web advised on the design (their song boosts,
 `docs/money-paths.md` "A Song Is Boosted From Its Own Button"); LB-back owns
 the bots' half (`bots/shared/songs.py`). `scripts/test-song-boost.mjs` holds
 the rules below. Things that fail silently if missed:
@@ -851,8 +856,8 @@ the rules below. Things that fail silently if missed:
   Podcast Index only when that feed cannot be read or lacks the item.
   ⚠️ The item's block, never the channel's: Wavlake's channel block pays the
   album (its `customValue` is the album guid). A song whose block cannot be
-  resolved is listed and cannot be picked. The answer is frozen for the
-  modal's life, so the screen, the legs and the pre-signed note agree.
+  resolved keeps a disabled button and says why. The answer is frozen for
+  the modal's life, so the screen, the legs and the pre-signed note agree.
 - **One payment, two blocks** (`songBoost.js#combineTimeSplit`): the song's at
   `remotePercentage`, the show's at the rest in its own proportions, the
   song's legs first and marked `group: 'track'` (♪ on the progress rows; it

@@ -18,7 +18,7 @@ import {
 } from '../functions/_shared/song-splits.js'
 import {
   combineTimeSplit, songLanded, songNoteTags, songLine, songLegTags, songReceiptTags,
-  paysSong, songNeedsKeysend, TRACK_GROUP,
+  paysSong, songNeedsKeysend, TRACK_GROUP, songBoostNote,
 } from '../login-widget/src/lib/songBoost.js'
 import { distributeMsats } from '../login-widget/src/lib/distribute.js'
 import {
@@ -270,8 +270,8 @@ ok('the booster\'s note names the song under the episode\'s title, with the same
 })
 ok('one decision for both notes: the form and the queue', () => {
   const form = read('login-widget/src/components/MultiLegBoostForm.jsx')
-  assert.ok(form.includes('song: paysSong(recipients) ? episodeMeta?.song || null : null,'), 'the donor note names the song the run pays')
-  assert.ok(form.includes('song: episodeMeta?.song && songLanded(legs) ? episodeMeta.song : null,'), 'the show note names it only if it landed')
+  assert.ok(form.includes('song: paysSong(recipients) ? meta?.song || null : null,'), 'the donor note names the song the run pays')
+  assert.ok(form.includes('song: meta?.song && songLanded(legs) ? meta.song : null,'), 'the show note names it only if it landed')
   const queue = read('login-widget/src/lib/boostQueue.js')
   assert.ok(queue.includes('const signedAtPress = !!signedKindOne'))
   assert.ok(queue.includes('const withheld = signedAtPress && !!episode?.song && !songLanded(result?.legs)'))
@@ -283,12 +283,24 @@ ok('a wallet that cannot keysend is told before anything is paid, and it is not 
   assert.ok(check > 0 && check < form.indexOf('payStartedRef.current = true\n'), 'the check runs before the press is spent')
   assert.equal(isReportable('Your wallet can’t send keysend payments, which is how the song’s artist is paid. Nothing was paid.'), false)
 })
-ok('the modal asks; it never reads the player', () => {
+ok('the button is the choice: Boost Episode beside Boost Song, never the player', () => {
   const modal = read('login-widget/src/components/EpisodeBoostModal.jsx')
   assert.ok(modal.includes('fetch(`/api/song?episode=${encodeURIComponent(guid)}`)'))
-  assert.ok(modal.includes('combineTimeSplit(resolvedBundle, song.value, song.pct)'))
+  assert.ok(modal.includes('combineTimeSplit(resolvedBundle, s.value, s.pct)'))
+  assert.ok(modal.includes("label = list.length === 1 ? 'Boost Song'"))
+  assert.ok(modal.includes('splitsBundle={resolvedBundle}') && modal.includes('episodeMeta={episode}'), 'the form\'s own plan is the episode\'s')
   assert.equal(/currentTime|ep-player/.test(modal), false)
   assert.equal(/currentTime|ep-player/.test(read('functions/api/song.js')), false)
+  const form = read('login-widget/src/components/MultiLegBoostForm.jsx')
+  assert.ok(form.includes('onClick={() => handleBoost(plan)}'), 'each button boosts its own plan')
+  assert.ok(form.includes('const plan = pressedPlanRef.current || episodePlan'), 'the wallet resume pays the button that was pressed')
+  assert.equal(form.match(/runMetaRef\.current \|\| episodeMeta/g).length, 2, 'a retry reports under the plan its boost paid')
+  assert.ok(form.includes('runMetaRef.current = meta'))
+})
+ok('the line under Boost Song states the division before the press', () => {
+  assert.equal(songBoostNote(SONG), 'Boost Song pays “Bitcoin Money” by Captain Youth (played at 2:00:35); 97% goes to the artist and 3% to the show.')
+  assert.equal(songBoostNote({ ...SONG, pct: 100, artist: '' }, 'Boost “X”'), 'Boost “X” pays “Bitcoin Money” (played at 2:00:35); all of it goes to the artist.')
+  assert.equal(/\u2014/.test(songBoostNote(SONG)), false, 'no em dash')
 })
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`)
