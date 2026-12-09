@@ -10,11 +10,11 @@
  *
  * Every part comes off the wall record (boost-record.js#parseWallRecord's
  * `song`), which the bots write: the song the boost's note names, its
- * artist, and `song_sats`, the ledger's booking of the song's share. Without
- * `song_sats` (a song named for readers, never verified) the line names the
- * song and prints no division, OnlyBoosts' rule for a split nobody knows.
- * The show's figure is the record's `sats` less the song's, which holds
- * because a wall record's `sats` is the boost's total.
+ * artist, and `song_sats` / `show_sats`, the ledger's booking of the boost.
+ * Both figures are printed as given, never derived from the record's `sats`
+ * (a ledger override can make the two totals differ). Without them (a song
+ * named for readers, never verified) the line names the song and prints no
+ * division, OnlyBoosts' rule for a split nobody knows.
  *
  * The title links to the song's OnlyBoosts page, where its boosts are
  * listed; the site already sends a podcast episode there (the featured
@@ -53,10 +53,8 @@ export function songLineOf(meta) {
   if (!song) return null
   const title = song.title ? truncate(song.title, TITLE_MAX) : null
   const artist = song.artist ? truncate(song.artist, ARTIST_MAX) : null
-  let split = null
-  if (Number.isFinite(song.sats) && Number.isFinite(meta.sats) && song.sats <= meta.sats) {
-    const showSats = meta.sats - song.sats
-    split = `${song.sats.toLocaleString('en-US')} to the song · ${showSats.toLocaleString('en-US')} to the show`
-  }
+  const split = Number.isFinite(song.sats) && Number.isFinite(song.showSats)
+    ? `${song.sats.toLocaleString('en-US')} to the song · ${song.showSats.toLocaleString('en-US')} to the show`
+    : null
   return { title, href: title ? songHrefOf(song.itemGuid) : null, artist, split }
 }

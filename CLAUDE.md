@@ -899,12 +899,13 @@ the rules below. Things that fail silently if missed:
   `test-boost-card-meta.mjs`). It reads the wall record alone, which the bots
   write: `song_item_guid` (required; the title links to the song's
   OnlyBoosts page), `song_feed_guid`, `song_title` (the title alone, never
-  "title - artist"), `song_artist`, and `song_sats`, the ledger's booking of
-  the song's share, present only when it was booked. Without `song_sats` the
-  line names the song and prints no division; the show's figure is the
-  record's `sats` less `song_sats`, which holds because a wall record's
-  `sats` is the boost's total. Never read the 🎵 line of the shown note for
-  this.
+  "title - artist"), `song_artist`, and `song_sats` + `show_sats`, the
+  ledger's booking of the boost (they sum to its total_sats; LB-back's
+  `wall-song-fields`, filled within about 10 minutes of a boost), present
+  together and only when a song share was booked. Without them the line
+  names the song and prints no division. Print both as given: never derive
+  the show's figure from the record's `sats`, which a ledger override can
+  leave different. Never read the 🎵 line of the shown note for this.
 - **`/ep###` strips time splits before reading the splits**
   (`_middleware.js#stripTimeSplits`): a window of inline recipients (a
   guest's share for part of an episode) would otherwise be paid on every

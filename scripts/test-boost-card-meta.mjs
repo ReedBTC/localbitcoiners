@@ -14,7 +14,7 @@
  *      and keeps the rest.
  *   4. A boost made during a song gets OnlyBoosts' second line
  *      (`boost-song-line.js`): the song, its artist, and the division only
- *      when the record carries the song's booked share and it fits the boost.
+ *      when the record carries the ledger's song_sats / show_sats pair.
  */
 import assert from 'node:assert/strict'
 import { parseWallRecord } from '../assets/js/boost-record.js'
@@ -107,7 +107,7 @@ const songRecord = (over = {}) => record({
   episode_title: 'ATL BitLab and Repping Your Region w/Stephen: Atlanta, GA | Ep. 040',
   song_feed_guid: 'c5d9676a-4549-5715-a7ab-f421d61d207a',
   song_item_guid: 'e10baec0-bf92-4b11-9942-a2aa947181dd',
-  song_title: 'Bitcoin Money', song_artist: 'Captain Youth', song_sats: 97,
+  song_title: 'Bitcoin Money', song_artist: 'Captain Youth', song_sats: 97, show_sats: 3,
   ...over,
 })
 ok('OnlyBoosts\' line: the song, its artist and the division', () => {
@@ -118,23 +118,32 @@ ok('OnlyBoosts\' line: the song, its artist and the division', () => {
     split: '97 to the song · 3 to the show',
   })
 })
-ok('thousands are grouped; a song share of the whole boost leaves 0 to the show', () => {
-  assert.equal(songLineOf(parseWallRecord(songRecord({ sats: 21000, song_sats: 20370 }))).split,
+ok('thousands are grouped; a song share of the whole boost prints 0 to the show', () => {
+  assert.equal(songLineOf(parseWallRecord(songRecord({ sats: 21000, song_sats: 20370, show_sats: 630 }))).split,
     '20,370 to the song · 630 to the show')
-  assert.equal(songLineOf(parseWallRecord(songRecord({ song_sats: 100 }))).split,
+  assert.equal(songLineOf(parseWallRecord(songRecord({ song_sats: 100, show_sats: 0 }))).split,
     '100 to the song · 0 to the show')
 })
+ok('the figures are the ledger\'s as given, never the record\'s sats less the song\'s', () => {
+  // ChadF's Castamatic boost of 2026-12-09 (78126e64…), and the same pair on
+  // a record whose sats a ledger override left different.
+  assert.equal(songLineOf(parseWallRecord(songRecord({ sats: 333, song_sats: 324, show_sats: 9 }))).split,
+    '324 to the song · 9 to the show')
+  assert.equal(songLineOf(parseWallRecord(songRecord({ sats: 350, song_sats: 324, show_sats: 9 }))).split,
+    '324 to the song · 9 to the show')
+  const rec = songRecord(); delete rec.sats
+  assert.equal(songLineOf(parseWallRecord(rec)).split, '97 to the song · 3 to the show')
+})
 ok('no booked share, no division: a song named for readers only', () => {
-  const rec = songRecord(); delete rec.song_sats
+  const rec = songRecord(); delete rec.song_sats; delete rec.show_sats
   const line = songLineOf(parseWallRecord(rec))
   assert.equal(line.title, 'Bitcoin Money'); assert.equal(line.split, null)
 })
-ok('a share that is not a positive whole number inside the boost is dropped', () => {
-  for (const song_sats of [0, -3, 97.5, '97', 101, null]) {
-    assert.equal(songLineOf(parseWallRecord(songRecord({ song_sats }))).split, null, String(song_sats))
+ok('half a pair, or a figure that is not a whole number in range, prints no division', () => {
+  for (const over of [{ song_sats: 0 }, { song_sats: -3 }, { song_sats: 97.5 }, { song_sats: '97' }, { song_sats: null },
+    { show_sats: -1 }, { show_sats: 2.5 }, { show_sats: '3' }, { show_sats: undefined }]) {
+    assert.equal(songLineOf(parseWallRecord(songRecord(over))).split, null, JSON.stringify(over))
   }
-  const rec = songRecord(); delete rec.sats
-  assert.equal(songLineOf(parseWallRecord(rec)).split, null)
 })
 ok('no artist, no "by"; no title, "During a song" with no link', () => {
   const noArtist = songRecord(); delete noArtist.song_artist

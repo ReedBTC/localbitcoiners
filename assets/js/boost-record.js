@@ -59,23 +59,25 @@ export function parseWallRecord(rec) {
 
 // A boost made during a song (song-boosts, 2026-12-09): the song the boost's
 // note names, as the bots write it on the record. The item guid is required;
-// the title and artist are text the card prints; `song_sats` is the ledger's
-// booking of the song's share, present only when it was booked, and kept
-// only when it fits inside the boost (boost-song-line.js prints `sats` less
-// it as the show's). Not exported: a new name on this cached module is a
-// link-time error for its importers.
+// the title and artist are text the card prints. `song_sats` and `show_sats`
+// are the ledger's booking of the boost (they sum to its total_sats), present
+// together and only when a song share was booked; they are read as a pair and
+// never derived from the record's `sats`, which a ledger override can leave
+// different (LB-back, 2026-12-09). Not exported: a new name on this cached
+// module is a link-time error for its importers.
 function songOfRecord(rec) {
   const itemGuid = typeof rec.song_item_guid === 'string' ? rec.song_item_guid.trim() : ''
   if (!itemGuid) return null
   const text = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null)
-  const sats = rec.song_sats
-  const fits = Number.isInteger(sats) && sats > 0 && Number.isFinite(rec.sats) && sats <= rec.sats
+  const booked = Number.isInteger(rec.song_sats) && rec.song_sats > 0 &&
+    Number.isInteger(rec.show_sats) && rec.show_sats >= 0
   return {
     itemGuid,
     feedGuid: text(rec.song_feed_guid),
     title:    text(rec.song_title),
     artist:   text(rec.song_artist),
-    sats:     fits ? sats : null,
+    sats:     booked ? rec.song_sats : null,
+    showSats: booked ? rec.show_sats : null,
   }
 }
 
