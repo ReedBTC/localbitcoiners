@@ -48,6 +48,8 @@ const EXPECTED = [
   /set to a different account/i,                                                   // the signer switched accounts
   /microphone|under a second|shorter than a second|voice messages are up to|too large for a voice message/i,
   /couldn.t be read as audio|no file was chosen|can.t prepare audio files/i,       // the clip the person chose
+  /can.t send keysend payments|doesn.t support keysend/i,                          // the wallet's own limits (2026-12-09)
+  /song.s payment details couldn.t be read/i,                                      // a song's feed, not the site
 ]
 
 /** True for an error message the site did not expect. */

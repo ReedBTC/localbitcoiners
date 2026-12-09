@@ -31,6 +31,7 @@ import { NDKEvent } from '@nostr-dev-kit/ndk'
 import { getNDK, signWithTimeout } from './ndk.js'
 import { withTimeout } from './utils.js'
 import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'
+import { songLanded, songNoteTags, songLine, songReceiptTags } from './songBoost.js'
 
 // ─── Recipient constants ────────────────────────────────────────────────────
 // Hardcoded lightning address for the show. No runtime kind-0 lookup —
@@ -807,6 +808,11 @@ export function buildBoostReceiptTemplate({
       l?.paymentHash || '',
     ])
   }
+  // A song boost's OUTCOME (LB-back's contract, 2026-12-09): the song, its
+  // share and the 🎵 line's text, only when a leg of this run that pays the
+  // song landed, the decision both notes follow. A retry's receipt names it
+  // when the retried song leg lands; the bot reads any receipt in the session.
+  if (episodeMeta?.song && songLanded(legs)) tags.push(...songReceiptTags(episodeMeta.song))
 
   return {
     kind: 30078,
@@ -935,6 +941,7 @@ export function buildShowSiteNoteTemplate({
   episode,        // { number, title, guid?, fountainUrl? } — same as the donor template
   pageUrl,
   boostSession,
+  song = null,    // the song, ONLY when a leg paying it landed (songBoost.js#songLanded)
 }) {
   const sats = Math.max(0, Math.round(Number(paidSats) || 0))
   const intended = Math.max(sats, Math.round(Number(intendedSats) || 0))
@@ -974,7 +981,13 @@ export function buildShowSiteNoteTemplate({
   // A Feature boost's naddr gets its web view, exactly where the bot puts it
   // (after the message, before the episode line).
   for (const [emoji, url] of webLinksForMessage(msg)) lines.push(`${emoji} ${url}`)
-  if (title) lines.push(`🎙️ ${title}`)
+  if (title) {
+    lines.push(`🎙️ ${title}`)
+    // A boost to a song names it under the episode, where the bot puts it
+    // (format_note_from_info appends songs.song_line after the episode line).
+    const sl = songLine(song)
+    if (sl) lines.push(sl)
+  }
   lines.push(`🔗 ${episodeUrl}`)
   lines.push('')
   lines.push('#LocalBitcoiners')
@@ -995,6 +1008,9 @@ export function buildShowSiteNoteTemplate({
   if (epGuid) {
     tags.push(['i', `podcast:item:guid:${epGuid}`])
     tags.push(['k', 'podcast:item:guid'])
+    // The song's pair, after the episode's and with no `k` (OnlyBoosts'
+    // split_credit credits song and show from the two items; never a third).
+    tags.push(...songNoteTags(song))
   }
   if (boostSession) tags.push(['boost_session', String(boostSession)])
 
@@ -1023,6 +1039,8 @@ export function buildEpisodeBoostShareTemplate({
   pageUrl,
   boostSession,   // same uuid as the boost receipt's d tag
   mentionPubkeys = [],   // hex pubkeys the message @mentions (NIP-27 `p` tags)
+  song = null,    // the song a song boost pays. ⚠️ This note is signed before
+                  // payment, so the queue withholds it when no song leg lands.
 }) {
   const epNum = episode?.number != null ? String(episode.number) : ''
   const rawTitle = (episode?.title || '').trim()
@@ -1046,6 +1064,11 @@ export function buildEpisodeBoostShareTemplate({
   if (title) {
     lines.push('')
     lines.push(`"${title}"`)
+  }
+  const sl = songLine(song)
+  if (sl) {
+    if (!title) lines.push('')
+    lines.push(sl)
   }
   if (message && message.trim()) {
     lines.push('')
@@ -1080,6 +1103,8 @@ export function buildEpisodeBoostShareTemplate({
   if (epGuid) {
     tags.push(['i', `podcast:item:guid:${epGuid}`])
     tags.push(['k', 'podcast:item:guid'])
+    // The song's pair: after the episode's, with no `k` (songBoost.js).
+    tags.push(...songNoteTags(song))
   }
   // Ties this note to the boost's kind 30078 receipt (its d tag). If a note
   // published on the donor's behalf ever coexists with this one for the same

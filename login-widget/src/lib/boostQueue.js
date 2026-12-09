@@ -29,6 +29,7 @@
 
 import { payAllLegs } from './payAllLegs.js'
 import { SITE_URL, publishSignedKindOne, publishBoostReceipt } from './boostagram.js'
+import { songLanded } from './songBoost.js'
 import { pushToast } from './toast.js'
 import { withTimeout } from './utils.js'
 
@@ -286,6 +287,8 @@ export function submitBoost({
     // wrong value would cost a duplicate one.
     const sessionId = result?.boostSession || boostSession || ''
     let share
+    // The booster's own note, signed at the press (before any leg ran).
+    const signedAtPress = !!signedKindOne
     if (!signedKindOne && signNoteAfterSettle && (status === 'paid' || status === 'partial')) {
       // Site-signed route. The note reports what settled, so it is built and
       // signed now rather than at the press. A failure here is a failure to
@@ -301,9 +304,18 @@ export function submitBoost({
       }
       if (!signedKindOne) shareStatus = 'failed'
     }
+    // ⚠️ A SONG BOOST'S PRE-SIGNED NOTE NAMES THE SONG, so it is posted only
+    // when a leg paying the song landed. Otherwise it is withheld and reported
+    // 'failed': the receipt then names no song, and the bots cover the boost
+    // as an episode boost of what landed. Posting it would credit the song on
+    // OnlyBoosts with sats the song never received. (The site-signed note is
+    // built after settlement and follows the same decision in the form.)
+    const withheld = signedAtPress && !!episode?.song && !songLanded(result?.legs)
     if (signedKindOne) {
       share = { noteId: signedKindOne.id, status: '' }
-      if (status === 'paid' || status === 'partial') {
+      if (withheld) {
+        share.status = 'failed'
+      } else if (status === 'paid' || status === 'partial') {
         try {
           const r = await withTimeout(publishSignedKindOne(signedKindOne), SHARE_PUBLISH_TIMEOUT_MS)
           share.status = r?.published ? 'published' : 'failed'

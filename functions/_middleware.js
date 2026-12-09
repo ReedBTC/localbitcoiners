@@ -8,6 +8,8 @@
 // from the raw HTML. Client-side rendering would have given every
 // shared link the generic site preview, which defeats the whole point.
 
+import { stripBlocks } from "./_shared/song-splits.js";
+
 const RSS_URL = "https://serve.podhome.fm/rss/56fbb1aa-da79-5e4b-bebc-3b934ab8914c";
 const SITE_ORIGIN = "https://localbitcoiners.com";
 const OG_IMAGE = `${SITE_ORIGIN}/assets/LocalBitcoiners_banner.png`;
@@ -450,12 +452,22 @@ function matchChannelValue(xml) {
   // first <podcast:value> that precedes the first <item>.
   const firstItemAt = xml.indexOf("<item");
   const haystack = firstItemAt >= 0 ? xml.slice(0, firstItemAt) : xml;
-  const m = haystack.match(/<podcast:value\b[^>]*>([\s\S]*?)<\/podcast:value>/);
+  const m = stripTimeSplits(haystack).match(/<podcast:value\b[^>]*>([\s\S]*?)<\/podcast:value>/);
   return m ? m[0] : null;
 }
 
+// ⚠️ A <podcast:valueTimeSplit>'s recipients belong to a window of the episode,
+// not to every boost of it, so its blocks are cut out before the value block is
+// read (a window may even nest a <podcast:value> of its own, which would end a
+// non-greedy match early). The song a window names is paid only when the
+// booster picks it in the boost modal (/api/song). index.html and
+// episodes.html read direct children only, so they never saw these.
+function stripTimeSplits(xml) {
+  return stripBlocks(xml || "", "valueTimeSplit");
+}
+
 function matchItemValue(itemXml) {
-  const m = itemXml.match(/<podcast:value\b[^>]*>([\s\S]*?)<\/podcast:value>/);
+  const m = stripTimeSplits(itemXml).match(/<podcast:value\b[^>]*>([\s\S]*?)<\/podcast:value>/);
   return m ? m[0] : null;
 }
 

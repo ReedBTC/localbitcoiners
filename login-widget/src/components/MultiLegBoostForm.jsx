@@ -44,6 +44,8 @@ import { setBoostModalProgressVisible } from '../lib/boostModalSignal.js'
 import { detectBrowser, detectWalletProvider } from '../lib/clientInfo.js'
 import { presignAllowlistedLegs, newBoostSession } from '../lib/payAllLegs.js'
 import { shouldPublishMetadata } from '../lib/recipientOverrides.js'
+import { walletCanKeysend } from '../lib/keysendLookup.js'
+import { paysSong, songLanded, songNeedsKeysend } from '../lib/songBoost.js'
 import BoostExpectations from './BoostExpectations.jsx'
 import BoostProgressView from './BoostProgressView.jsx'
 import VoiceRecorder from './VoiceRecorder.jsx'
@@ -84,6 +86,9 @@ export default function MultiLegBoostForm({
   buttonLabel,
   lnurlCache = {},
   subtitle = null,
+  // Rendered under the subtitle while the form is showing, never over the
+  // progress view: the episode form's song choice (SongChoice.jsx).
+  lead = null,
   defaultMessage = '',
   // Who the free-text message is addressed to. The default names the show
   // because the episode flow is this form's usual host; the site-tip wrapper
@@ -445,6 +450,18 @@ export default function MultiLegBoostForm({
       return
     }
     setError('')
+    // ⚠️ A SONG PAID BY KEYSEND NEEDS A WALLET THAT CAN SEND ONE, and there is
+    // no Lightning address to fall back to (Wavlake's block is one node). The
+    // song's share is most of the boost, so a wallet that cannot keysend is
+    // told before anything is paid, rather than landing the show's few percent.
+    if (includeShare && songNeedsKeysend(recipients)) {
+      let canKeysend = false
+      try { canKeysend = await walletCanKeysend() } catch {}
+      if (!canKeysend) {
+        setError('Your wallet can’t send keysend payments, which is how the song’s artist is paid. Nothing was paid. Boost the episode instead, or connect a wallet that supports keysend.')
+        return
+      }
+    }
     payStartedRef.current = true
 
     // ⚠️ THE EXPANDED MESSAGE, never the field (see `expandedMessage`).
@@ -541,6 +558,9 @@ export default function MultiLegBoostForm({
             // mentions. Read off the composed text, so a mention the voice
             // clip's cut dropped is not tagged.
             mentionPubkeys: mentionedPubkeys(trimmedMessage),
+            // Signed before payment, so it names the song the run pays; the
+            // queue withholds it if no song leg lands (boostQueue.js).
+            song: paysSong(recipients) ? episodeMeta?.song || null : null,
           })
           signedKindOne = await signKindOneShareWithUser(template)
         } catch (e) {
@@ -594,6 +614,9 @@ export default function MultiLegBoostForm({
             episode: episodeMeta,
             pageUrl: SITE_URL,
             boostSession: result?.boostSession || boostSession,
+            // Built after settlement: it names the song only if a leg paying
+            // it landed, the decision the receipt follows too.
+            song: episodeMeta?.song && songLanded(legs) ? episodeMeta.song : null,
           })
           return signKindOneWithSite(template)
         }
@@ -853,6 +876,8 @@ export default function MultiLegBoostForm({
           "{subtitle}"
         </p>
       )}
+
+      {lead}
 
       <div>
         <label className="block text-xs text-[var(--muted,#6b5a3e)] mb-1.5">Amount (sats)</label>
