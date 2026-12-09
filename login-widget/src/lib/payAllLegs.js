@@ -68,49 +68,13 @@ import { formatEpisodeComment } from './episodeData.js'
 import { shouldPublishMetadata, resolveNodeRecipients } from './recipientOverrides.js'
 import { isCleanPaymentDecline } from './utils.js'
 import { walletCanKeysend, noteKeysendUnsupported, nodePubkeyOf } from './keysendLookup.js'
-import { buildBoostagram, toTlvHex, toWeblnRecords, randomPreimageHex, SHOW_KEYSEND_MESSAGE_BYTES } from './externalBoostagram.js'
+import { buildBoostagram, toTlvHex, toWeblnRecords, randomPreimageHex, SHOW_KEYSEND_MESSAGE_BYTES, SONG_KEYSEND_MESSAGE_BYTES } from './externalBoostagram.js'
 import { keysendPaymentHash } from './paymentLookup.js'
 import { confirmLegSettled } from './externalBoost.js'
 import { FEED_GUID } from './boostagram.js'
+import { distributeMsats } from './distribute.js'
+import { songLegTags } from './songBoost.js'
 import * as nwcLib from './nwc.js'
-
-/**
- * Compute weight-proportional msats for each recipient.
- *
- * Splits in the Podcasting 2.0 spec are weights, not percentages. They
- * usually sum to 100 (the LB feed does), but the spec doesn't require
- * it. We sum the actual weights and apportion proportionally.
- *
- * Each leg's msats is floored to a whole sat (1000-msat boundary). Some
- * LNURL endpoints — Fountain in particular — reject sub-sat amounts
- * with "please specify a valid amount in millisats" even though the
- * amount is technically valid as msats. Whole-sat amounts are
- * universally accepted, so we round at the source.
- *
- * The rounding-loss remainder (also rounded to whole sats) is added to
- * the leg with the largest base share, so smallest-leg recipients
- * (often near LNURL minSendable) aren't squeezed below their floor.
- */
-function distributeMsats(totalMsats, recipients, totalWeight) {
-  const legs = recipients.map((r, i) => {
-    const share = (totalMsats * r.splitWeight) / totalWeight
-    return {
-      recipient: r,
-      index: i,
-      msats: Math.floor(share / 1000) * 1000,
-    }
-  })
-  const distributed = legs.reduce((acc, l) => acc + l.msats, 0)
-  const remainder = Math.floor((totalMsats - distributed) / 1000) * 1000
-  if (remainder > 0 && legs.length > 0) {
-    let maxIdx = 0
-    for (let i = 1; i < legs.length; i++) {
-      if (legs[i].msats > legs[maxIdx].msats) maxIdx = i
-    }
-    legs[maxIdx].msats += remainder
-  }
-  return legs
-}
 
 /** Generate a UUID4 we can use for the boost_session tag. */
 export function newBoostSession() {
@@ -180,6 +144,11 @@ function buildLegExtraTags({ episodeMeta, boostSession, legIndex, legCount, tota
     // On a retry this is the PARENT total, not the retried leg's share, so the
     // bot can tie the retry back to the original boost's true total.
     ['amount_total', String(amountTotalMsats ?? totalMsats ?? 0)],
+    // A song boost's INTENT, on every leg (LB-back's contract, 2026-12-09):
+    // the song the booster picked and its share. Published before payment, so
+    // a song boost whose receipt is late is not read as an episode boost from
+    // a 3%-sized leg. The receipt carries the outcome (songBoost.js).
+    ...songLegTags(episodeMeta?.song),
   ]
 }
 
@@ -243,7 +212,16 @@ async function payNodeLegViaKeysend({ leg, update, baseResult, wallet, episodeMe
     url: epNum ? `https://localbitcoiners.com/ep${epNum.padStart(3, '0')}` : (pageUrl || 'https://localbitcoiners.com'),
     recipientName: leg.recipient.name || '',
     boostUuid: boostSession || '',
-    messageBytes: SHOW_KEYSEND_MESSAGE_BYTES,
+    messageBytes: episodeMeta?.song ? SONG_KEYSEND_MESSAGE_BYTES : SHOW_KEYSEND_MESSAGE_BYTES,
+    // A song boost describes the moment on every keysend leg, the song's and a
+    // guest's alike (bLIP-10): the song's guids, and the window's start as
+    // `ts`, since the booster picked the song rather than played it. Wavlake
+    // credits the track from the leg's customValue; these are metadata.
+    ...(episodeMeta?.song ? {
+      ts: Math.max(0, Math.floor(Number(episodeMeta.song.start) || 0)),
+      remoteFeedGuid: episodeMeta.song.feedGuid,
+      remoteItemGuid: episodeMeta.song.itemGuid,
+    } : {}),
   })
   const preimage = randomPreimageHex()
   let hash = null
@@ -403,6 +381,8 @@ async function runLeg({
     }
     // Fall through to the invoice path against the resolved address. The
     // leg keeps reporting under the recipient the value block published.
+    // The group rides along: a song's leg is still the song's (songLanded).
+    if (leg.recipient.group) fallback = { ...fallback, group: leg.recipient.group }
     leg = { ...leg, recipient: fallback }
     baseResult.recipient = fallback
   }

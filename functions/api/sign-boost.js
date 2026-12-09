@@ -443,6 +443,15 @@ export function validateShowBoostTemplate(body) {
     if (tag[0] === 'client' && tag[1] !== CLIENT_TAG) throw new Error('unsupported client')
     if (tag[0] === 'boost_session' && !UUID_RE.test(tag[1] || '')) throw new Error('invalid tags')
   }
+  // A song boost names the song's feed and item after the show's and the
+  // episode's (buildShowSiteNoteTemplate + songNoteTags). OnlyBoosts credits
+  // nothing from a note with more than two items, so neither family of `i`
+  // may appear more than twice. Like the episode's guid, the song's is bound
+  // by shape only: a fabricated one credits a song on OnlyBoosts, and the
+  // amount it carries is the 💰 line's, which this oracle never could verify.
+  for (const prefix of ['podcast:guid:', 'podcast:item:guid:']) {
+    if (tags.filter((tag) => tag[0] === 'i' && String(tag[1] || '').startsWith(prefix)).length > 2) throw new Error('invalid tags')
+  }
 
   const amounts = tags.filter((tag) => tag[0] === 'amount')
   if (amounts.length !== 1) throw new Error('invalid amount')

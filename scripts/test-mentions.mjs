@@ -720,9 +720,10 @@ ok('the keysend boostagram carries at most its byte budget', () => {
   assert.ok(utf8Bytes(b.message) <= MAX_MESSAGE_BYTES && wellFormed(b.message) === b.message)
   const g = buildBoostagram({ legMsats: 1000, totalMsats: 1000, message: `${'🧡'.repeat(200)}\n${GIF_URL}\n${CLIP}`, messageBytes: SHOW_KEYSEND_MESSAGE_BYTES })
   assert.ok(utf8Bytes(g.message) <= 300 && g.message.endsWith(`${GIF_URL}\n${CLIP}`), 'a guest gets the GIF and the clip')
-  // The show form's guest leg asks for 300; the Podcast Boosts legs take 200.
+  // The show form's guest leg asks for 300 (180 on a song boost, whose record
+  // carries the song's guids; test-song-boost.mjs); the Podcast Boosts legs take 200.
   const legs = read('login-widget/src/lib/payAllLegs.js')
-  assert.ok(legs.includes('messageBytes: SHOW_KEYSEND_MESSAGE_BYTES,'))
+  assert.ok(legs.includes('messageBytes: episodeMeta?.song ? SONG_KEYSEND_MESSAGE_BYTES : SHOW_KEYSEND_MESSAGE_BYTES,'))
   assert.equal(read('login-widget/src/lib/externalBoost.js').includes('messageBytes'), false)
 })
 ok('the show form\'s guest record with 300 bytes of message fits a five-hop onion', () => {

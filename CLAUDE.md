@@ -831,6 +831,72 @@ linked, stays in the picker. Things that fail silently if missed:
   title and close ✕ at 375 px. The rule is new CSS, so it needs the `sw.js`
   VERSION bump at merge to reach returning visitors.
 
+## A boost to a song the episode plays (song-boosts, lb-v125)
+
+Reed, 2026-12-09: since Ep. 040 the feed carries `podcast:valueTimeSplit`
+windows (Ep. 040: a Wavlake track at 7235 s for 211 s, 97% to the song), and
+"since not many people come to our site to listen … in the boost modal we just
+ask them if they want to boost the episode (normal episode splits) or the song
+(the value time split for the song)." The choice is the button (Reed, the
+same day, after seeing a toggle above the form): "Boost Episode" and beside it
+"Boost Song" (`songPlans`, built by `EpisodeBoostModal`, rendered by
+`MultiLegBoostForm`), with the division stated under the pair
+(`songBoostNote`). The player is never read. A press carries its own plan
+(`handleBoost(plan)`), the wallet resume pays the button that was pressed
+(`pressedPlanRef`), and a retry reports under the plan its boost paid
+(`runMetaRef`). OB-web advised on the design (their song boosts,
+`docs/money-paths.md` "A Song Is Boosted From Its Own Button"); LB-back owns
+the bots' half (`bots/shared/songs.py`). `scripts/test-song-boost.mjs` holds
+the rules below. Things that fail silently if missed:
+
+- **The edge reads the window and the song's block when the modal opens**
+  (`/api/song?episode=<guid>`, pure rules in `functions/_shared/song-splits.js`,
+  ported from OnlyBoosts' `value.js`). The window is the show's feed's, read
+  now; the song's block is its own feed's (the remoteItem's `feedUrl`),
+  Podcast Index only when that feed cannot be read or lacks the item.
+  ⚠️ The item's block, never the channel's: Wavlake's channel block pays the
+  album (its `customValue` is the album guid). A song whose block cannot be
+  resolved keeps a disabled button and says why. The answer is frozen for
+  the modal's life, so the screen, the legs and the pre-signed note agree.
+- **One payment, two blocks** (`songBoost.js#combineTimeSplit`): the song's at
+  `remotePercentage`, the show's at the rest in its own proportions, the
+  song's legs first and marked `group: 'track'` (♪ on the progress rows; it
+  decides the notes and nothing about paying). **Every leg gets at least a
+  sat** (`distribute.js`, taken from the largest leg, total unchanged): at 97%
+  Reed's 0.99% rounds to 0 below 102 sats, and a boost that never reaches the
+  node has no ledger row, no wall card and no bot note (LB-back's point 3;
+  Reed to confirm the floor).
+- **Wavlake is paid by keysend only**, with no Lightning address to fall back
+  to, so the form refuses a song boost from a wallet that cannot keysend
+  BEFORE anything is paid (`walletCanKeysend`), and says so; the episode
+  still boosts.
+- **The contract with the bots** (LB-back, 2026-12-09): every per-leg kind
+  30078 carries `remote_feed_guid`, `remote_item_guid`, `remote_pct` when the
+  song was picked (the intent); the `boost_receipt` carries those and
+  `remote_title` (the text after "🎵 ") ONLY when a leg paying the song
+  landed, paid or uncertain (`songLanded`, the outcome). No `ts` on either.
+  The keysend TLV carries `ts` (the window's start) and bLIP-10's
+  `remote_feed_guid` / `remote_item_guid` on every keysend leg, and its
+  message budget drops to 180 bytes (`SONG_KEYSEND_MESSAGE_BYTES`) so the
+  worst record still fits a five-hop onion.
+- **One decision for both notes, and OnlyBoosts' note contract** (OB-web): a
+  note names the song only when a song leg landed, with a `🎵 <text>` line
+  after 🎙️ (the bots' `song_line`: the remoteItem's title attribute, else
+  Podcast Index's "title - artist"; one line, at most 200 characters, else no
+  line) and the song's pair after the episode's with NO `k`, never a third
+  item (OnlyBoosts' split_credit credits nothing then; `/api/sign-boost`
+  refuses it). The site-signed note is built after settlement and follows
+  the decision; the booster's own note is signed BEFORE payment naming the
+  song, so `boostQueue.js` withholds it (share_status `failed`) when no song
+  leg landed and the bots cover the boost as an episode boost. If only the
+  show-key note named the song while the booster's did not, OnlyBoosts
+  would count the boost twice. `amount` stays the whole boost.
+- **`/ep###` strips time splits before reading the splits**
+  (`_middleware.js#stripTimeSplits`): a window of inline recipients (a
+  guest's share for part of an episode) would otherwise be paid on every
+  boost of the episode at full weight. `index.html` and `episodes.html` read
+  direct children only and never saw them.
+
 ## "New Member!" badge on the boost wall (lb-v84, 2026-10-08)
 
 `boosts.html` marks a supporter's first boost with a gold "🎉 New Member!"

@@ -38,6 +38,11 @@ export const MAX_MESSAGE_BYTES = 200
 // `scripts/test-mentions.mjs` holds the sum. Both budgets are counted as the
 // record carries the text (`boostagramBytes`: a line break or a quote is 2).
 export const SHOW_KEYSEND_MESSAGE_BYTES = 300
+// A song boost's keysend legs carry bLIP-10's remote_feed_guid and
+// remote_item_guid and a real `ts`, about 120 bytes more, so their message
+// gives up the same (2026-12-09; the worst record is 1,073 bytes at 300,
+// against 975). `scripts/test-song-boost.mjs` holds the sum.
+export const SONG_KEYSEND_MESSAGE_BYTES = 180
 // The name in the record: a typed name is 40 characters (up to 120 bytes of
 // ★), and a signed-in donor's profile name has no cap of its own, so the
 // record bounds it (the Coordinator's review, 2026-12-06).
@@ -150,13 +155,14 @@ export function buildBoostagram({
   legMsats, totalMsats, message, senderName, senderPubkey,
   showTitle, episodeTitle, podcastGuid, itemGuid, url, recipientName, boostUuid,
   messageBytes = MAX_MESSAGE_BYTES,
+  ts = 0, remoteFeedGuid = '', remoteItemGuid = '',
 }) {
   const b = {
     action: 'boost',
     app_name: APP_NAME,
     value_msat: legMsats,
     value_msat_total: totalMsats,
-    ts: 0,
+    ts: Number.isFinite(Number(ts)) && Number(ts) > 0 ? Math.floor(Number(ts)) : 0,
   }
   const msg = (message || '').trim()
   // ⚠️ The words yield to the trailing links (a GIF, the show form's voice
@@ -172,6 +178,9 @@ export function buildBoostagram({
   if (url) { b.url = url; b.boost_link = url }
   if (recipientName) b.name = recipientName
   if (boostUuid) b.uuid = boostUuid
+  // bLIP-10's song fields: a boost to a song the episode plays (the show form's
+  // song boost). guid and episode_guid stay the show's.
+  if (remoteFeedGuid && remoteItemGuid) { b.remote_feed_guid = remoteFeedGuid; b.remote_item_guid = remoteItemGuid }
   return b
 }
 

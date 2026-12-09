@@ -243,6 +243,8 @@ export default function BoostProgressView({
                     />
                   )}
                   <span className="text-[var(--ink,#2d2010)] truncate min-w-0">
+                    {/* ♪ marks a leg that pays the song on a song boost. */}
+                    {r?.group === 'track' && <span aria-label="Song: ">♪ </span>}
                     {r?.name || r?.address || `Recipient ${i + 1}`}
                   </span>
                   <span className="text-[var(--muted,#6b5a3e)] flex-shrink-0 text-xs">

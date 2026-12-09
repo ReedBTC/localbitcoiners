@@ -44,6 +44,8 @@ import { setBoostModalProgressVisible } from '../lib/boostModalSignal.js'
 import { detectBrowser, detectWalletProvider } from '../lib/clientInfo.js'
 import { presignAllowlistedLegs, newBoostSession } from '../lib/payAllLegs.js'
 import { shouldPublishMetadata } from '../lib/recipientOverrides.js'
+import { walletCanKeysend } from '../lib/keysendLookup.js'
+import { paysSong, songLanded, songNeedsKeysend } from '../lib/songBoost.js'
 import BoostExpectations from './BoostExpectations.jsx'
 import BoostProgressView from './BoostProgressView.jsx'
 import VoiceRecorder from './VoiceRecorder.jsx'
@@ -84,6 +86,12 @@ export default function MultiLegBoostForm({
   buttonLabel,
   lnurlCache = {},
   subtitle = null,
+  // The episode form's "Boost Song" buttons, one per song the episode plays
+  // that a boost can pay (EpisodeBoostModal builds them from /api/song):
+  //   [{ key, label, bundle, meta, note, available }]
+  // `bundle` and `meta` replace splitsBundle and episodeMeta for a boost
+  // started from that button; `meta.song` is what the money path reads.
+  songPlans = [],
   defaultMessage = '',
   // Who the free-text message is addressed to. The default names the show
   // because the episode flow is this form's usual host; the site-tip wrapper
@@ -358,6 +366,11 @@ export default function MultiLegBoostForm({
    */
   const [awaitingWallet, setAwaitingWallet] = useState(false)
   const payStartedRef = useRef(false)
+  // The episode meta the last run paid under (a song boost's carries `song`),
+  // and the plan the last press chose (the wallet resume pays that one).
+  const runMetaRef = useRef(null)
+  const pressedPlanRef = useRef(null)
+  const [pressedKey, setPressedKey] = useState('episode')
 
   const [prepareLabel, setPrepareLabel] = useState('')
 
@@ -439,13 +452,28 @@ export default function MultiLegBoostForm({
   // recipient set, optionally signs the share-to-feed note, then hands off
   // to the background queue and flips the modal into its live progress
   // view. Caller is responsible for amount validation.
-  async function runBoost({ recipients, totalWeight, totalSats, includeShare }) {
+  async function runBoost({ recipients, totalWeight, totalSats, includeShare, meta = episodeMeta }) {
     if (!wallet.isReady()) {
       setError('Wallet not connected — press Boost again to connect one.')
       return
     }
     setError('')
+    // ⚠️ A SONG PAID BY KEYSEND NEEDS A WALLET THAT CAN SEND ONE, and there is
+    // no Lightning address to fall back to (Wavlake's block is one node). The
+    // song's share is most of the boost, so a wallet that cannot keysend is
+    // told before anything is paid, rather than landing the show's few percent.
+    if (includeShare && songNeedsKeysend(recipients)) {
+      let canKeysend = false
+      try { canKeysend = await walletCanKeysend() } catch {}
+      if (!canKeysend) {
+        setError('Your wallet can’t send keysend payments, which is how the song’s artist is paid. Nothing was paid. Boost the episode instead, or connect a wallet that supports keysend.')
+        return
+      }
+    }
     payStartedRef.current = true
+    // The retry reports under the plan this run paid (a song boost's retry
+    // still names the song in its leg's 30078).
+    runMetaRef.current = meta
 
     // ⚠️ THE EXPANDED MESSAGE, never the field (see `expandedMessage`).
     let trimmedMessage = expandedMessage.trim()
@@ -512,7 +540,7 @@ export default function MultiLegBoostForm({
           message: trimmedMessage,
           donorNpub: senderNpub,
           pageUrl: SITE_URL,
-          episodeMeta,
+          episodeMeta: meta,
           lnurlCache,
           boostSession,
         })
@@ -534,13 +562,16 @@ export default function MultiLegBoostForm({
           const template = buildEpisodeBoostShareTemplate({
             amountSats: totalSats,
             message: trimmedMessage,
-            episode: episodeMeta,
+            episode: meta,
             pageUrl: SITE_URL,
             boostSession,
             // The booster signs this note, so it tags whoever the message
             // mentions. Read off the composed text, so a mention the voice
             // clip's cut dropped is not tagged.
             mentionPubkeys: mentionedPubkeys(trimmedMessage),
+            // Signed before payment, so it names the song the run pays; the
+            // queue withholds it if no song leg lands (boostQueue.js).
+            song: paysSong(recipients) ? meta?.song || null : null,
           })
           signedKindOne = await signKindOneShareWithUser(template)
         } catch (e) {
@@ -591,16 +622,19 @@ export default function MultiLegBoostForm({
             legsFailed,
             message: trimmedMessage,
             senderName,
-            episode: episodeMeta,
+            episode: meta,
             pageUrl: SITE_URL,
             boostSession: result?.boostSession || boostSession,
+            // Built after settlement: it names the song only if a leg paying
+            // it landed, the decision the receipt follows too.
+            song: meta?.song && songLanded(legs) ? meta.song : null,
           })
           return signKindOneWithSite(template)
         }
       : null
 
     const handle = submitBoost({
-      episode: episodeMeta,
+      episode: meta,
       splits: { recipients, totalWeight },
       totalSats,
       boostSession,
@@ -640,8 +674,14 @@ export default function MultiLegBoostForm({
     })
   }
 
-  async function handleBoost() {
+  // The plan a press boosts: the episode's splits, or a song's (songPlans).
+  // Remembered for the wallet resume below, which must pay what was pressed.
+  const episodePlan = { key: 'episode', bundle: splitsBundle, meta: episodeMeta }
+
+  async function handleBoost(plan = episodePlan) {
     setError('')
+    pressedPlanRef.current = plan
+    setPressedKey(plan.key)
     const sats = parseInt(amount, 10)
     if (!Number.isFinite(sats) || sats < MIN_SATS) {
       setError(`Minimum boost is ${MIN_SATS} sats (covers splits + fees).`)
@@ -662,10 +702,11 @@ export default function MultiLegBoostForm({
       return
     }
     await runBoost({
-      recipients: splitsBundle.recipients,
-      totalWeight: splitsBundle.totalWeight,
+      recipients: plan.bundle.recipients,
+      totalWeight: plan.bundle.totalWeight,
       totalSats: sats,
       includeShare: true,
+      meta: plan.meta,
     })
   }
 
@@ -688,11 +729,13 @@ export default function MultiLegBoostForm({
     setAwaitingWallet(false)
     const sats = parseInt(amount, 10)
     if (!Number.isFinite(sats) || sats < MIN_SATS || sats > MAX_SATS) return
+    const plan = pressedPlanRef.current || episodePlan
     runBoost({
-      recipients: splitsBundle.recipients,
-      totalWeight: splitsBundle.totalWeight,
+      recipients: plan.bundle.recipients,
+      totalWeight: plan.bundle.totalWeight,
       totalSats: sats,
       includeShare: true,
+      meta: plan.meta,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [awaitingWallet, walletStatus.connected, phase, voiceBusy, gifOpen])
@@ -791,7 +834,7 @@ export default function MultiLegBoostForm({
           message: sentMessageRef.current || expandedMessage.trim(),
           donorNpub: senderNpub,
           pageUrl: SITE_URL,
-          episodeMeta,
+          episodeMeta: runMetaRef.current || episodeMeta,
           lnurlCache,
         })
         if (cancelledRef.current) return
@@ -802,7 +845,7 @@ export default function MultiLegBoostForm({
     }
 
     const handle = submitBoost({
-      episode: episodeMeta,
+      episode: runMetaRef.current || episodeMeta,
       splits: { recipients: [recipient], totalWeight },
       totalSats: legSats,                 // pay only this leg's share
       amountTotalSats: parentTotalSats,   // but report the parent boost total
@@ -853,6 +896,7 @@ export default function MultiLegBoostForm({
           "{subtitle}"
         </p>
       )}
+
 
       <div>
         <label className="block text-xs text-[var(--muted,#6b5a3e)] mb-1.5">Amount (sats)</label>
@@ -1083,16 +1127,29 @@ export default function MultiLegBoostForm({
         </p>
       )}
 
-      <button
-        onClick={handleBoost}
-        disabled={!!prepareLabel || voiceBusy}
-        className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-lg bg-[var(--brand-dd,#a85500)] hover:bg-[var(--brand-ddd,#8a4500)] disabled:opacity-40 disabled:cursor-not-allowed text-sm font-medium text-white transition-colors"
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <path fillRule="evenodd" d="M14.615 1.595a.75.75 0 0 1 .359.852L12.982 9.75h7.268a.75.75 0 0 1 .548 1.262l-10.5 11.25a.75.75 0 0 1-1.272-.71l1.992-7.302H3.75a.75.75 0 0 1-.548-1.262l10.5-11.25a.75.75 0 0 1 .913-.143Z" clipRule="evenodd"/>
-        </svg>
-        {prepareLabel ? 'Preparing boost…' : buttonLabel}
-      </button>
+      {/* Boost Episode, and beside it a Boost Song per song the episode plays
+          (Reed, 2026-12-09: the choice is the button, not a toggle above the
+          form). The song's division is stated under the pair. */}
+      <div>
+      <div className={songPlans.length ? 'flex flex-wrap gap-2' : ''}>
+        {[{ ...episodePlan, label: buttonLabel, available: true }, ...songPlans].map((plan) => (
+          <button
+            key={plan.key}
+            onClick={() => handleBoost(plan)}
+            disabled={!!prepareLabel || voiceBusy || !plan.available}
+            className={`${songPlans.length ? 'flex-1 min-w-[9rem]' : 'w-full'} inline-flex items-center justify-center gap-2 py-3 rounded-lg bg-[var(--brand-dd,#a85500)] hover:bg-[var(--brand-ddd,#8a4500)] disabled:opacity-40 disabled:cursor-not-allowed text-sm font-medium text-white transition-colors`}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path fillRule="evenodd" d="M14.615 1.595a.75.75 0 0 1 .359.852L12.982 9.75h7.268a.75.75 0 0 1 .548 1.262l-10.5 11.25a.75.75 0 0 1-1.272-.71l1.992-7.302H3.75a.75.75 0 0 1-.548-1.262l10.5-11.25a.75.75 0 0 1 .913-.143Z" clipRule="evenodd"/>
+            </svg>
+            {prepareLabel && pressedKey === plan.key ? 'Preparing boost…' : plan.label}
+          </button>
+        ))}
+      </div>
+      {songPlans.map((plan) => plan.note && (
+        <p key={`${plan.key}-note`} className="mt-1.5 text-[10px] text-[var(--muted,#6b5a3e)] leading-snug">{plan.note}</p>
+      ))}
+      </div>
 
       {/* ⚠️ PORTALLED INTO THE WRAPPER'S CARD, NOT RENDERED HERE. This form
           lives inside the card's scrolling body, which the wrapper makes
