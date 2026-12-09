@@ -137,6 +137,19 @@
 }
 a.note-meta-ep:hover,
 a.note-meta-ep:focus-visible { color: var(--brand-d, #d97b0e); text-decoration: underline; text-underline-offset: 2px; }
+/* The line under a boost made during a song (boost-song-line.js), OnlyBoosts'
+   .ob-boost-split: muted and small under the meta row, which it qualifies;
+   the song's title is the one strong word in it. */
+.note-song {
+  margin: -0.3rem 0 0.55rem;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--muted);
+  word-break: break-word;
+}
+.note-song-title { font-weight: 600; color: var(--text); text-decoration: none; }
+a.note-song-title:hover,
+a.note-song-title:focus-visible { color: var(--brand-d, #d97b0e); text-decoration: underline; text-underline-offset: 2px; }
 /* A Fountain boost sent without a comment is only the trailer, which the
    renderer strips; the strip above already says everything the card has. */
 .note-card .note-body:empty { display: none; }
