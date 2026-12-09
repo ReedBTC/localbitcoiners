@@ -1112,7 +1112,8 @@ track for 3:31). OnlyBoosts' contract (OB-back, 2026-12-09), in
 - **Which song, and whether it was paid.** The app's own record (the raw
   keysend TLV, since Alby's decoded copy drops the remote guids, or the BOLT11
   descriptor): `remote_item_guid` when sent, else the position inside a
-  window. With the total stated, our leg must be the show's share with the
+  window (a remote item equal to the episode itself, BoostMeBuddy's habit,
+  counts as none sent). With the total stated, our leg must be the show's share with the
   song playing; the show's WHOLE share means the app paid the show alone (it
   cannot read the song's block, or "pay the show instead"), and no song is
   named. With no total, or a leg that fits neither, the song is named for

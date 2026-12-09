@@ -18,7 +18,8 @@ bots/boostbot/README.md, "A boost during a song names the song"):
 
 Which song: the boostagram's `remote_item_guid` when it sends one (the feed's
 split naming that item), else its position inside a split's window. Both come
-from the app's own record of the boost: the raw keysend TLV (Alby's decoded
+from the app's own record of the boost (a remote item equal to the episode
+itself, BoostMeBuddy's habit, counts as none sent): the raw keysend TLV (Alby's decoded
 copy drops the remote guids) or a BOLT11 boost's `x-rss-payment` descriptor.
 A website boost has neither, so the site's note never names a song and stays
 byte-identical to the bot's.
@@ -108,7 +109,9 @@ def place(info, cache, tx=None):
     item = (feed or {}).get("items", {}).get(guid) if guid else None
     if not item or not item.get("splits"):
         return info
-    if b.get("remote_item_guid"):
+    # BoostMeBuddy sends the episode's own guid as the remote item: that is no
+    # remote item, and the position decides (OnlyBoosts' bef6101b).
+    if b.get("remote_item_guid") and b["remote_item_guid"] != guid:
         split = feedmod.split_for_remote(item, b.get("remote_feed_guid"), b["remote_item_guid"])
         if split is None:
             info["song_why"] = f"remote item {b['remote_item_guid']} is not in the episode's splits"

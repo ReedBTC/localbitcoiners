@@ -90,6 +90,12 @@ i = songs.place(boost(position=7235.0 + 211), cache())
 check("the window's end is outside it", i["song"] is None and i["played"] is None)
 i = songs.place(boost(position=7000.0, remote_feed_guid=SONG_FEED, remote_item_guid=SONG_ITEM), cache())
 check("the remote item guid wins over the position", i["song_verified"] and i["song"]["item_guid"] == SONG_ITEM)
+i = songs.place(boost(position=7300.0, remote_item_guid=EP), cache())
+check("a remote item that is the episode itself (BoostMeBuddy): the position names the song",
+      i["song_verified"] and i["song"]["item_guid"] == SONG_ITEM)
+i = songs.place(boost(our=WHOLE, position=7235.0, remote_item_guid=EP), cache())
+check("and the show's whole share at the song's start stays a show boost",
+      i["song"] is None and i["played"]["item_guid"] == SONG_ITEM)
 i = songs.place(boost(remote_item_guid="not-in-the-feed"), cache())
 check("a remote item the episode does not list names no song", i["song"] is None and i["played"] is None)
 i = songs.place(boost(our=WHOLE, position=7300.0), cache())
