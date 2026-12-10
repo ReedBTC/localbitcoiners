@@ -68,6 +68,8 @@ check("a name is one line, cleaned", "👤 Mallory via x" in note(sender_name="�
 check("the app name is one line", "📱 via Evil App" in note(app_name="Evil\nApp"))
 check("an episode title over 200 is cut as the site cuts it",
       f"🎙️ {'T' * 199}…" in note(episode_title="T" * 250))
+check("a cut right after a colon is run through the rule again, as the site does",
+      "🎙️ " + "x" * 192 + " Guest: …\n" in note(episode_title="x" * 192 + " Guest: Alice and Bob"))
 check("guests that do not decode are dropped",
       f"Guest(s): nostr:{A}\n" in note(guests=[A, "npub1bad", "javascript:x"]))
 check("no guest line when none decode", "Guest(s)" not in note(guests=["npub1bad"]))
