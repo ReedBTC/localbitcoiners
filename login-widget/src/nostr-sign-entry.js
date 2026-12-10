@@ -18,6 +18,12 @@
 // endpoint's own test can check what it produced, and `nip19` so the key can
 // be configured as an nsec as well as hex.
 //
+// The fourth export is the untrusted-text rule (lib/untrustedText.js, the
+// bots' rule in JavaScript): the oracle signs content only when the rule
+// leaves it unchanged, and importing it from here keeps the browser's copy
+// the only copy (the Coordinator's review, 2026-12-09).
+//
 // Rebuild: cd login-widget && npm run build
 export { finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools/pure'
 export * as nip19 from 'nostr-tools/nip19'
+export { sanitizeUntrusted, sanitizeName } from './lib/untrustedText.js'

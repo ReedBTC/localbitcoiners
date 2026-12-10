@@ -93,6 +93,50 @@ runner (`payAllLegs.js`) restates the keysend leg rather than importing it:
   asked when it returns null. `leg.recipient.address` stays as published.
   `test-keysend-upgrade.mjs` scans the call sites.
 
+## After the Primal worm (security-site-fixes, 2026-12-10)
+
+On 2026-12-09 a worm spread through primal.net (PrimalHQ/primal-web-app
+#253): a note token like `javascript:...//HTTPs://player.twitch.tv/abc`
+passed a client's unanchored embed regex, became an iframe src, stole keys
+and NWC strings and reposted itself. The Coordinator reviewed this site and
+the bots read-only (no live hole of that kind here); these are the site's
+fixes. Things that fail silently if missed:
+
+- **An invoice must demand exactly what was asked for.** The zap
+  (`boost-actions.js`) and the merch checkout (`merch.js#fetchInvoice`) ask a
+  stranger's LNURL endpoint for an invoice and the wallet pays whatever the
+  bolt11 says, silently over NWC. Both refuse, before any pay call, an
+  invoice whose amount is not the one asked for, has none, or cannot be read
+  (`assets/js/bolt11-amount.js`, `scripts/test-bolt11-amount.mjs`, which
+  scans the call sites). The widget's boost legs refused a mismatch already
+  and now refuse an amountless invoice (`isAmountlessBolt11` in
+  `fetchLnurlInvoice`); an unreadable amount still passes there, by its own
+  documented rule.
+- **Feed HTML is read through DOMParser, never innerHTML on the page**
+  (`stripHtml` in `index.html` and `episodes.html`; `<img onerror>` in a
+  description ran). The public CORS proxies (allorigins, corsproxy) are
+  gone: they chose the XML these pages render and cache in localStorage.
+  `/api/rss` is the only source.
+- **The show key signs only text the untrusted-text rule leaves unchanged.**
+  `login-widget/src/lib/untrustedText.js` is the JavaScript copy of the bots'
+  `bots/shared/untrusted_text.py` (its docstring is the rule: line breaks to
+  LF, invisible, bidi and control characters removed, an unsafe scheme
+  glued to its next character given a space, names one line of 40 code
+  points). The show, Podcast Boosts and donation builders apply it to every
+  stranger's string (another podcast's titles included), and
+  `/api/sign-boost` refuses content that is not a fixed point
+  (`untrustedTextClean`), importing the rule through the edge bundle
+  (`nostr-sign-entry.js`), so there is no third copy. No lookbehind in the
+  JS copy: a regex literal with one is a SyntaxError on Safari before 16.4
+  and would stop the whole bundle. `scripts/test-untrusted-text.mjs` runs
+  it against the bots' vectors where the bots keep them
+  (`bots/shared/fixtures/untrusted_text_vectors.json`, never a copy); the
+  show note and the bots' standalone stay byte-identical only while both
+  sides apply one rule, so change both in step.
+- **The service worker deletes every cache not named by its VERSION,
+  exactly** (`CURRENT_CACHES`); a prefix test kept `lb-v127-…` under
+  `lb-v12`.
+
 ## A phone stays logged in, and the login modal opens behind a tap (lb-session-report, 2026-12-06)
 
 Ported from OnlyBoosts (their 059d1ab0, 2026-10-29). A NIP-46 login (Amber,

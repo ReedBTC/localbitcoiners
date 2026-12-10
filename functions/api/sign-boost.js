@@ -61,7 +61,22 @@
  * about one shape of one kind, and the validator is an ALLOWLIST so a new tag
  * in the template fails loudly here rather than being signed silently.
  */
-import { finalizeEvent, nip19 } from '../_shared/nostr-sign.js'
+import { finalizeEvent, nip19, sanitizeUntrusted } from '../_shared/nostr-sign.js'
+
+// ⚠️ EVERY FAMILY SIGNS ONLY CONTENT THE UNTRUSTED-TEXT RULE LEAVES UNCHANGED
+// (the Coordinator's review after the Primal worm, 2026-12-09). The text after
+// each fixed opening is a stranger's, and a token like
+// `javascript:...//HTTPs://player.twitch.tv/abc` under the show's key is how
+// that worm spread through a client's embed regex. The builders apply the
+// rule (login-widget/src/lib/untrustedText.js, the bots' rule in JavaScript,
+// imported here through the edge bundle so there is no third copy), so their
+// output is a fixed point and passes; content with an invisible or bidi
+// character, a CR, or an unsafe scheme glued to its next character is
+// refused, not cleaned: a note the oracle rewrote would no longer be the one
+// the browser built and the bots expect.
+function untrustedTextClean(content) {
+  return sanitizeUntrusted(content) === content
+}
 
 // The exact opening `buildExternalNoteTemplate` emits. It constrains the first
 // characters and nothing more: the rest is the donor's own typed message, which
@@ -279,6 +294,7 @@ export function validateBoostTemplate(body) {
   if (typeof body.content !== 'string' || body.content.length > MAX_CONTENT) {
     throw new Error('invalid content')
   }
+  if (!untrustedTextClean(body.content)) throw new Error('invalid content')
   if (!ALLOWED_OPENINGS.some((p) => body.content.startsWith(p))) throw new Error('not a boost note')
 
   const tags = checkTagShape(body.tags, ALLOWED_TAGS)
@@ -337,6 +353,7 @@ export function validateDonationTemplate(body) {
   if (typeof body.content !== 'string' || body.content.length > MAX_CONTENT) {
     throw new Error('invalid content')
   }
+  if (!untrustedTextClean(body.content)) throw new Error('invalid content')
 
   // ⚠️ THE BANNER IS MANDATORY HERE, where the boost family allows the bare
   // line too. That leniency exists for boost notes published before the banner
@@ -403,6 +420,7 @@ export function validateShowBoostTemplate(body) {
   if (typeof body.content !== 'string' || body.content.length > MAX_CONTENT) {
     throw new Error('invalid content')
   }
+  if (!untrustedTextClean(body.content)) throw new Error('invalid content')
   const lines = body.content.split('\n')
   if (lines[0] !== SHOW_NOTE_HEADLINE) throw new Error('not a show boost note')
   const m = SHOW_AMOUNT_LINE_RE.exec(lines[1] || '')

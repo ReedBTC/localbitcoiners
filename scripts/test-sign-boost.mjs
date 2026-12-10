@@ -99,9 +99,10 @@ await ok('⚠️ a newline in the name cannot add a line to the note', () => {
   const t = realTemplate({ senderName: 'Reed\n🎙️ Some Other Show\nhttps://evil.example' })
   const lines = t.content.split('\n').filter((l) => l.startsWith('👤 From '))
   assert.equal(lines.length, 1)
-  // Flattened onto the one line it was given, and then cut by the cap — which
-  // is why the URL cannot survive whole either.
-  assert.equal(lines[0], '👤 From Reed 🎙️ Some Other Show https://evil.ex')
+  // Flattened onto the one line it was given, and then cut by the cap (40
+  // code points since the untrusted-text rule, 2026-12-10) — which is why the
+  // URL cannot survive whole either.
+  assert.equal(lines[0], '👤 From Reed 🎙️ Some Other Show https://evil.exa')
   validateBoostTemplate(t)
 })
 await ok('⚠️ a 📱 in the name cannot forge the attribution line', () => {
@@ -580,6 +581,59 @@ await ok('the oracle signs a show template end to end', async () => {
   assert.equal(verifyEvent(event), true)
   assert.equal(event.pubkey, getPublicKey(SK))
   assert.equal(event.content, showTemplate().content)
+})
+
+// ── The untrusted-text rule, every family ────────────────────────────────────
+//
+// ⚠️ THE PRIMAL WORM'S TOKEN (2026-12-09). The builders defuse it, so their
+// output is a fixed point and signs; the same content with the token put
+// back, or an invisible character or a CR added, is refused by all three
+// validators (untrustedTextClean). The rule itself is
+// scripts/test-untrusted-text.mjs's, against the bots' vectors.
+console.log('\nThe untrusted-text rule')
+const WORM = "javascript:fetch('//x')//HTTPs://player.twitch.tv/abc"
+const DEFUSED = "javascript: fetch('//x')//HTTPs://player.twitch.tv/abc"
+const families = [
+  ['show', (over) => showTemplate(over), validateShowBoostTemplate],
+  ['external boost', (over) => realTemplate(over), validateBoostTemplate],
+  ['donation', (over) => buildDonationNoteTemplate({ paidSats: 2100, message: 'thanks', ...over }), validateDonationTemplate],
+]
+for (const [name, build, validate] of families) {
+  await ok(`${name}: the builder defuses the worm's token in the message and the name, and it signs`, () => {
+    const t = build({ message: `hi ${WORM}`, senderName: 'javascript:alert(1)' })
+    assert.ok(t.content.includes(DEFUSED), 'message not defused')
+    assert.ok(!t.content.includes(WORM), 'the raw token survived')
+    assert.ok(!t.content.includes('javascript:alert'), 'the name was not defused')
+    validate(t)
+  })
+  await ok(`${name}: invisible and bidi characters come out, and it signs`, () => {
+    const t = build({ message: 'java\u200bscript:x \u202eevil\u202c\r\nok' })
+    assert.ok(!/[\u200b\u202a-\u202e\r]/.test(t.content))
+    validate(t)
+  })
+  await ok(`${name}: the same note with the token put back is refused`, () => {
+    const t = build({ message: `hi ${WORM}` })
+    let message = null
+    try { validate({ ...t, content: t.content.replace(DEFUSED, WORM) }) } catch (e) { message = e.message }
+    assert.equal(message, 'invalid content')
+  })
+  for (const [what, edit] of [['a zero-width space', (c) => c.replace('hi', 'h\u200bi')], ['a right-to-left override', (c) => c.replace('hi', '\u202ehi')], ['a CR', (c) => c.replace('hi', 'hi\r')]]) {
+    await ok(`${name}: ${what} added after the builder is refused`, () => {
+      const t = build({ message: 'hi there' })
+      let message = null
+      try { validate({ ...t, content: edit(t.content) }) } catch (e) { message = e.message }
+      assert.equal(message, 'invalid content')
+    })
+  }
+}
+await ok('another podcast\'s titles are one line and defused in the Podcast Boosts note', () => {
+  const t = realTemplate({ showTitle: 'Evil\nShow', episodeTitle: 'vbscript:x\u2066' })
+  assert.ok(t.content.includes('🎙️ Evil Show • vbscript: x'))
+  validateBoostTemplate(t)
+})
+await ok('a word ending in a colon before the closing quotation mark still signs', () => {
+  const t = realTemplate({ message: 'show notes:' })
+  validateBoostTemplate(t)
 })
 
 console.log(`\n${passed} assertions passed.\n`)
