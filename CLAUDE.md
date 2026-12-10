@@ -1313,6 +1313,12 @@ missed:
   and the show, never npubs read off the note; `follow_all` publishes nothing
   when no relay returned the account's kind 3, and a kind 3 or kind 0 is used
   only when signed by the account (`verify_event`).
+- **The bug-watcher files only a validly signed kind 1 with our tag**
+  (`isFileable` in `bots/bug-watcher/watcher.js`, nostr-tools' `verifyEvent`
+  on a fresh copy of the fields, never the relay's object: the library caches a
+  pass on it), at most five issues a run. Without it a forged event named any
+  npub, Reed's included, as an issue's Reporter. `test-watcher.mjs` holds it.
+  Issue bodies stay untrusted text for any agent that reads them.
 
 ## Backfilled rows in the sats ledger
 
