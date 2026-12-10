@@ -403,6 +403,12 @@ export function bolt11AmountMsats(invoice) {
   }
 }
 
+/** True for a mainnet bolt11 whose human-readable part carries no amount. */
+export function isAmountlessBolt11(invoice) {
+  const s = String(invoice || '').trim().toLowerCase()
+  return s.slice(0, s.lastIndexOf('1')) === 'lnbc'
+}
+
 export async function fetchLnurlMeta(lud16) {
   if (!LUD16_RE.test(lud16)) throw new Error('Invalid lightning address format')
   const [name, domain] = lud16.split('@')
@@ -512,6 +518,15 @@ export async function fetchLnurlInvoice(callbackUrl, amountMsats, comment, lud16
   // the proxy introduces, but the proxy is the path where being able to state
   // the amount matters most. An unreadable amount is allowed through; see
   // bolt11AmountMsats.
+  //
+  // An invoice that names NO amount is refused, though (the Coordinator's
+  // review, 2026-12-09): an LNURL-pay invoice always states the amount it was
+  // asked for, and an amountless one lets the payer's side pick the figure.
+  // The human-readable part is everything before the last "1" (bech32's data
+  // part has none), so "lnbc" alone is an invoice with no amount.
+  if (isAmountlessBolt11(data.pr)) {
+    throw new Error(`Invoice names no amount; this leg asked for ${Math.round(amountMsats / 1000).toLocaleString()} sats.`)
+  }
   const invoiceMsats = bolt11AmountMsats(data.pr)
   if (invoiceMsats !== null && invoiceMsats !== amountMsats) {
     throw new Error(

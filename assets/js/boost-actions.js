@@ -22,6 +22,7 @@ import {
 } from '/assets/js/boosts-thread.js'
 import { nip19 } from '/assets/widgets/nostr-tools.js'
 import { reportButton } from '/assets/js/bug-link.js'
+import { invoiceAmountProblem } from '/assets/js/bolt11-amount.js'
 
 // ── Module state ─────────────────────────────────────────────────────
 const state = {
@@ -835,6 +836,10 @@ async function performZap({
   if (invJson.status === 'ERROR') throw new Error(invJson.reason || 'Invoice error')
   const invoice = invJson.pr
   if (!invoice) throw new Error('No invoice returned')
+  // The zap's own amount, or nothing: the author's endpoint chooses the
+  // invoice, and the wallet pays whatever it says (bolt11-amount.js).
+  const amountProblem = invoiceAmountProblem(invoice, msats)
+  if (amountProblem) throw new Error(amountProblem)
   const verify = (typeof invJson.verify === 'string' && invJson.verify.startsWith('https://'))
     ? invJson.verify
     : null

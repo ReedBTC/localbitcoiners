@@ -965,24 +965,25 @@
 (function () {
   'use strict';
 
-  const RSS_URL   = 'https://serve.podhome.fm/rss/56fbb1aa-da79-5e4b-bebc-3b934ab8914c';
-  // Primary: our own Cloudflare Worker (no CORS issues, fast, reliable)
+  // Our own Pages Function, which fetches the show's feed. There is no
+  // fallback through a public CORS proxy any more (the Coordinator's review,
+  // 2026-12-09): a proxy chose the XML this page renders and caches in
+  // localStorage, so a hostile one had a lasting foothold on the origin.
   const WORKER_URL = '/api/rss';
-  // Fallback: public CORS proxies (unreliable, only used if worker is down)
-  const PROXIES   = [
-    url => `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
-    url => `https://corsproxy.io/?${encodeURIComponent(url)}`,
-  ];
 
   const $loading  = document.getElementById('episodes-loading');
   const $error    = document.getElementById('episodes-error');
   const $list     = document.getElementById('episodes-list');
 
   /* ── helpers ── */
+  // The text of the feed's HTML description. Parsed into an inert document
+  // (DOMParser runs no script and loads no image), never through innerHTML
+  // on this page's document, where `<img src=x onerror=…>` in a description
+  // would run (the Coordinator's review, 2026-12-09).
   function stripHtml(html) {
-    const d = document.createElement('div');
-    d.innerHTML = html;
-    return d.textContent || d.innerText || '';
+    try {
+      return new DOMParser().parseFromString(String(html || ''), 'text/html').body.textContent || '';
+    } catch { return ''; }
   }
 
   function fmtDate(str) {
@@ -995,40 +996,15 @@
     return String(n).padStart(len, '0');
   }
 
-  /* ── fetch RSS: try worker first, then fall back to proxies ── */
+  /* ── fetch RSS from our own Pages Function ── */
   async function fetchRss() {
-    // Try our Cloudflare Worker first (returns raw XML)
     try {
       const resp = await fetch(WORKER_URL, { signal: AbortSignal.timeout(8000) });
       if (resp.ok) {
         const xml = await resp.text();
         if (xml && xml.includes('<item>')) return xml;
       }
-    } catch { /* worker unavailable, try proxies */ }
-
-    // Fallback: public CORS proxies. Two response shapes in the wild —
-    // allorigins.win wraps the body in {contents: "..."} JSON, while
-    // corsproxy.io returns the raw upstream body verbatim. Read as text
-    // and decide by the leading character so either shape works.
-    for (const proxy of PROXIES) {
-      try {
-        const resp = await fetch(proxy(RSS_URL), { signal: AbortSignal.timeout(10000) });
-        if (!resp.ok) continue;
-        const body = await resp.text();
-        if (!body) continue;
-        const trimmed = body.trimStart();
-        let xml = '';
-        if (trimmed.startsWith('{')) {
-          try {
-            const parsed = JSON.parse(body);
-            xml = typeof parsed?.contents === 'string' ? parsed.contents : '';
-          } catch { /* malformed JSON wrapper, try next */ }
-        } else {
-          xml = body;
-        }
-        if (xml.includes('<item>')) return xml;
-      } catch { /* try next */ }
-    }
+    } catch { /* unavailable; the cached copy, if any, stays on screen */ }
     return null;
   }
 
