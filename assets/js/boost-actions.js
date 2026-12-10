@@ -22,6 +22,7 @@ import {
 } from '/assets/js/boosts-thread.js'
 import { nip19 } from '/assets/widgets/nostr-tools.js'
 import { reportButton } from '/assets/js/bug-link.js'
+import { invoiceAmountProblem } from '/assets/js/bolt11-amount.js'
 
 // ── Module state ─────────────────────────────────────────────────────
 const state = {
@@ -59,16 +60,25 @@ function rerender() {
 }
 
 // ── Login state hydration (likes + reposts the user has already sent) ─
+// The member's own events through the widget's narrow fetchOwnEvents (it no
+// longer hands pages its NDK instance, which holds the key; the Coordinator's
+// review, 2026-12-09); getNDK only for a cached widget from before that.
+async function fetchOwnEvents(kinds) {
+  const api = window.LBLogin
+  if (api?.fetchOwnEvents) return await api.fetchOwnEvents(kinds, 500)
+  const user = api?.getUser?.()
+  const ndk = api?.getNDK?.()
+  if (!ndk || !user?.pubkey) return []
+  return [...await ndk.fetchEvents({ kinds, authors: [user.pubkey], limit: 500 })]
+}
+
 async function hydrateUserLikes() {
   const user = window.LBLogin?.getUser?.()
   if (!user || !user.pubkey) return
   if (likesHydrated && lastUserPubkey === user.pubkey) return
   likedIds.clear()
   try {
-    const ndk = window.LBLogin.getNDK()
-    const events = await ndk.fetchEvents({
-      kinds: [7], authors: [user.pubkey], limit: 500,
-    })
+    const events = await fetchOwnEvents([7])
     for (const ev of events) {
       if (ev.content === '-') continue   // explicit dislike per NIP-25
       const eTags = (ev.tags || []).filter(t => t[0] === 'e' && /^[0-9a-f]{64}$/i.test(t[1] || ''))
@@ -95,10 +105,7 @@ async function hydrateUserReposts() {
   if (repostsHydrated && lastUserPubkey === user.pubkey) return
   repostedIds.clear()
   try {
-    const ndk = window.LBLogin.getNDK()
-    const events = await ndk.fetchEvents({
-      kinds: [6], authors: [user.pubkey], limit: 500,
-    })
+    const events = await fetchOwnEvents([6])
     for (const ev of events) {
       // NIP-18: the reposted note's id is in the e-tag.
       const eTags = (ev.tags || []).filter(t => t[0] === 'e' && /^[0-9a-f]{64}$/i.test(t[1] || ''))
@@ -835,6 +842,10 @@ async function performZap({
   if (invJson.status === 'ERROR') throw new Error(invJson.reason || 'Invoice error')
   const invoice = invJson.pr
   if (!invoice) throw new Error('No invoice returned')
+  // The zap's own amount, or nothing: the author's endpoint chooses the
+  // invoice, and the wallet pays whatever it says (bolt11-amount.js).
+  const amountProblem = invoiceAmountProblem(invoice, msats)
+  if (amountProblem) throw new Error(amountProblem)
   const verify = (typeof invJson.verify === 'string' && invJson.verify.startsWith('https://'))
     ? invJson.verify
     : null

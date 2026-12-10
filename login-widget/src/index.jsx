@@ -57,7 +57,30 @@ import './lib/navigationGuard.js'
 // the ~1-2s lag the user used to see. Caching the profile fields lets
 // us render the avatar instantly while the real restore runs async.
 
-const listeners = new Set()
+const listeners = new Set()        // the widget's own components (useSharedUser): the NDKUser
+const pageListeners = new Set()    // window.LBLogin.onChange: the publicUser copy only
+
+// ⚠️ WHAT THE PAGES GET OF THE MEMBER, AND WHAT THEY MAY HAVE SIGNED (the
+// Coordinator's review after the Primal worm, 2026-12-09). `window.LBLogin`
+// is reachable by any script on the origin, so it never hands out the NDK
+// instance or the NDKUser (whose `.ndk.signer` holds the nsec, or the NIP-46
+// client secret): `getUser()` and `onChange` give a plain copy, and the
+// pages' one use of the signer beyond signing, encryption, has its own
+// narrow method. And it signs only the kinds the pages ask for: a reply
+// (1), a legacy DM (4), a repost (6) or generic repost (16), a like (7), a
+// gift-wrap seal (13) and a zap request (9734). Never a profile (0), a
+// follow list (3) or a relay list (10002). The widget's own flows sign
+// through their own paths, not through this API.
+const PAGE_SIGN_KINDS = new Set([1, 4, 6, 7, 13, 16, 9734])
+
+function publicUser(u) {
+  if (!u) return u
+  const profile = {}
+  for (const [k, v] of Object.entries(u.profile || {})) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') profile[k] = v
+  }
+  return Object.freeze({ pubkey: u.pubkey, npub: u.npub, profile: Object.freeze(profile) })
+}
 
 function buildStubUser(cachedProfile) {
   if (!cachedProfile?.pubkey) return null
@@ -112,6 +135,14 @@ function setUser(u) {
   wallet.setUserContext(currentUser || null)
   for (const fn of listeners) {
     try { fn(currentUser) } catch {}
+  }
+  // Pages get the plain copy, never the NDKUser (see publicUser). The
+  // widget's own components above keep the real user: they read stub flags
+  // and the NDK handle off it (the Coordinator's predeploy check, 2026-12-10,
+  // caught the copy reaching them too).
+  const shared = publicUser(currentUser)
+  for (const fn of pageListeners) {
+    try { fn(shared) } catch {}
   }
   // Refresh the cached profile snapshot whenever a real user lands —
   // keeps next page boot's stub data current with relay state. Skip
@@ -823,17 +854,47 @@ const api = {
     }
   },
 
-  /** Currently logged-in NDKUser, or null. */
-  getUser() { return currentUser || null },
+  /** The logged-in member as a plain { pubkey, npub, profile } copy, or null.
+   *  Never the NDKUser: it reaches the signer (see publicUser). */
+  getUser() { return publicUser(currentUser) || null },
 
   /** Subscribe to login/logout. Returns an unsubscribe fn. */
   onChange(fn) {
-    listeners.add(fn)
-    return () => listeners.delete(fn)
+    pageListeners.add(fn)
+    return () => pageListeners.delete(fn)
   },
 
-  /** The shared NDK instance. */
-  getNDK() { return getNDK() },
+  /** Removed: it handed pages the NDK instance, which holds the key (the
+   *  Coordinator's review, 2026-12-09). It survives one release as a clear
+   *  error for a page script cached from before, which still calls it. */
+  getNDK() { throw new Error('This page is out of date. Reload it and try again.') },
+
+  /** The member's own events of the given kinds (a like or repost bar
+   *  marks what they already did), as plain events. Reads only, and only
+   *  the member's own; replaces handing pages the NDK instance. */
+  async fetchOwnEvents(kinds, limit = 500) {
+    if (!currentUser?.pubkey) return []
+    const ks = (Array.isArray(kinds) ? kinds : []).filter((k) => Number.isInteger(k) && k >= 0)
+    if (!ks.length) return []
+    const events = await getNDK().fetchEvents({
+      kinds: ks, authors: [currentUser.pubkey], limit: Math.min(Math.max(1, Number(limit) || 1), 500),
+    })
+    return [...events].map((ev) => ev.rawEvent())
+  },
+
+  /** Encrypt `plaintext` from the member to `recipientHex` with their
+   *  signer ('nip44' or 'nip04'): the merch order's seal and the legacy DM.
+   *  Encrypting reveals nothing the caller did not already hold; there is
+   *  no decrypt here. */
+  async encryptFor(recipientHex, plaintext, scheme = 'nip44') {
+    if (!currentUser || currentUser === undefined) throw new Error('Not signed in')
+    if (isStubUser(currentUser)) throw new Error('Session still restoring')
+    if (!/^[0-9a-f]{64}$/.test(String(recipientHex || ''))) throw new Error('Invalid recipient')
+    if (scheme !== 'nip44' && scheme !== 'nip04') throw new Error('Unsupported encryption')
+    const ndk = getNDK()
+    if (!ndk.signer?.encrypt) throw new Error('No signer available')
+    return await ndk.signer.encrypt(ndk.getUser({ pubkey: recipientHex }), String(plaintext ?? ''), scheme)
+  },
 
   /**
    * Open the standalone login modal. No-op if already logged in.
@@ -1376,6 +1437,7 @@ const api = {
    * Throws if no user is logged in.
    */
   async signEvent(template) {
+    if (!PAGE_SIGN_KINDS.has(template?.kind)) throw new Error(`This page may not sign a kind ${template?.kind} event`)
     if (!currentUser || currentUser === undefined) throw new Error('Not signed in')
     if (isStubUser(currentUser)) throw new Error('Session still restoring')
     if (!await ensureSignerVerified()) throw new Error('Signer account mismatch')

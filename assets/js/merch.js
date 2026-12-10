@@ -14,7 +14,7 @@
  * CHECKOUT is a full Gamma-spec order flow, but it never touches
  * a private key directly. It leans entirely on the shared login widget:
  *   - window.LBLogin.signEvent / publishEvent  → sign + broadcast events
- *   - window.LBLogin.getNDK().signer.encrypt   → NIP-44 seal encryption
+ *   - window.LBLogin.encryptFor                → NIP-44 seal encryption
  *   - window.LBLogin.payInvoice                → pay via NWC or WebLN
  * The order/receipt messages are NIP-17 gift-wrapped (kind 1059) to the
  * merchant: we hand-build the kind-13 seal with the user's signer (so it
@@ -29,6 +29,7 @@
 
 import { SimplePool, nip19, nip59, getEventHash } from '/assets/widgets/nostr-tools.js'
 import { ready as obReady, hasBoosterPage, boosterUrl } from '/assets/js/onlyboosts.js'
+import { invoiceAmountProblem } from '/assets/js/bolt11-amount.js'
 
 // ── Constants ────────────────────────────────────────────────────────
 const MERCHANT_NPUB = 'npub1cvcgs83gw6pcrhvtmlf8gdqaegx93qkznwry96jteqhh2cexgkfq45rtya'
@@ -1432,18 +1433,29 @@ function friendlyError(e) {
 // stall, which surfaced as checkout hanging on the seal. The direct call
 // removes that queue from the path. Falls back to the NDK signer for
 // nsec / NIP-46 logins that don't expose window.nostr.nip44.
-async function encryptNip44(ndk, recipientHex, plaintext) {
+async function encryptNip44(recipientHex, plaintext) {
   if (typeof window !== 'undefined' && window.nostr?.nip44?.encrypt) {
     try {
       console.log('[merch] encrypting seal via window.nostr.nip44 →', recipientHex.slice(0, 8) + '…')
       return await window.nostr.nip44.encrypt(recipientHex, plaintext)
     } catch (e) {
-      console.warn('[merch] window.nostr.nip44.encrypt failed; falling back to NDK signer', e)
+      console.warn('[merch] window.nostr.nip44.encrypt failed; falling back to the widget signer', e)
     }
   }
-  const kind = ndk.signer?.constructor?.name || 'unknown'
-  console.log(`[merch] encrypting seal via ${kind} →`, recipientHex.slice(0, 8) + '…')
-  return await ndk.signer.encrypt(ndk.getUser({ pubkey: recipientHex }), plaintext, 'nip44')
+  console.log('[merch] encrypting seal via the widget signer →', recipientHex.slice(0, 8) + '…')
+  return await widgetEncrypt(recipientHex, plaintext, 'nip44')
+}
+
+// The member's signer encrypts through the widget's narrow encryptFor (the
+// widget no longer hands pages its NDK instance, which holds the key; the
+// Coordinator's review, 2026-12-09). getNDK is the fallback for a cached
+// widget from before that change, and goes once every copy has the new one.
+async function widgetEncrypt(recipientHex, plaintext, scheme) {
+  const api = window.LBLogin
+  if (api?.encryptFor) return await api.encryptFor(recipientHex, plaintext, scheme)
+  const ndk = api?.getNDK?.()
+  if (ndk?.signer?.encrypt) return await ndk.signer.encrypt(ndk.getUser({ pubkey: recipientHex }), plaintext, scheme)
+  throw new Error('No signer available — please sign in again.')
 }
 
 // ── Gift-wrap (NIP-17 / NIP-59) ──────────────────────────────────────
@@ -1451,8 +1463,7 @@ async function encryptNip44(ndk, recipientHex, plaintext) {
 // merchant sees who ordered), then let nip59.createWrap generate the
 // ephemeral kind-1059 outer wrap. Publishes the wrap to relays.
 async function giftWrapAndPublish(rumorTemplate, buyerHex, recipientHex = MERCHANT_HEX) {
-  const ndk = window.LBLogin.getNDK()
-  if (!ndk?.signer) throw new Error('No signer available — please sign in again.')
+  if (!window.LBLogin?.getUser?.()) throw new Error('No signer available — please sign in again.')
 
   const rumor = {
     kind: rumorTemplate.kind,
@@ -1467,10 +1478,10 @@ async function giftWrapAndPublish(rumorTemplate, buyerHex, recipientHex = MERCHA
   // themselves for the self-copy) and signed by the buyer. Bounded so a
   // stalled signer can't hang the "Encrypting your order…" step forever.
   const t0 = Date.now()
-  const sealContent = await withTimeout(encryptNip44(ndk, recipientHex, JSON.stringify(rumor)), 30000, null)
+  const sealContent = await withTimeout(encryptNip44(recipientHex, JSON.stringify(rumor)), 30000, null)
   if (sealContent == null) {
     const usingExtension = typeof window !== 'undefined' && !!window.nostr
-    const who = usingExtension ? 'your Nostr browser extension' : (ndk.signer?.constructor?.name || 'your signer')
+    const who = usingExtension ? 'your Nostr browser extension' : 'your signer'
     throw new Error(`${who} didn't respond when encrypting your order. Make sure it's unlocked${usingExtension ? ' (click the extension icon and unlock it)' : ''}, then try again.`)
   }
   console.log(`[merch] seal encrypted in ${Date.now() - t0}ms`)
@@ -1637,6 +1648,10 @@ async function fetchInvoice(lud16, amountSats, comment) {
   }
   const res = await fetchLnurlJson(cb.toString(), 'Invoice request')
   if (!res.pr || !isBolt11(res.pr)) throw new Error('Seller wallet did not return a valid invoice.')
+  // The order's total, or nothing: the seller's endpoint chooses the invoice,
+  // and the wallet pays whatever it says (bolt11-amount.js).
+  const amountProblem = invoiceAmountProblem(res.pr, amountMsat)
+  if (amountProblem) throw new Error(amountProblem)
   // LUD-21 verify URL, when the endpoint provides one. Kept so the pay
   // step can confirm settlement out-of-band after an ambiguous NWC
   // attempt — the difference between a safe retry and a double-charge.

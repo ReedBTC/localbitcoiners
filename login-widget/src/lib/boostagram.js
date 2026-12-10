@@ -32,6 +32,7 @@ import { getNDK, signWithTimeout } from './ndk.js'
 import { withTimeout } from './utils.js'
 import { sliceOutsideMentions } from '../../../assets/js/mention-search.js'
 import { songLanded, songNoteTags, songLine, songReceiptTags } from './songBoost.js'
+import { sanitizeUntrusted, sanitizeName, SENDER_NAME_CHARS } from './untrustedText.js'
 
 // ─── Recipient constants ────────────────────────────────────────────────────
 // Hardcoded lightning address for the show. No runtime kind-0 lookup —
@@ -403,6 +404,12 @@ export function bolt11AmountMsats(invoice) {
   }
 }
 
+/** True for a mainnet bolt11 whose human-readable part carries no amount. */
+export function isAmountlessBolt11(invoice) {
+  const s = String(invoice || '').trim().toLowerCase()
+  return s.slice(0, s.lastIndexOf('1')) === 'lnbc'
+}
+
 export async function fetchLnurlMeta(lud16) {
   if (!LUD16_RE.test(lud16)) throw new Error('Invalid lightning address format')
   const [name, domain] = lud16.split('@')
@@ -512,6 +519,15 @@ export async function fetchLnurlInvoice(callbackUrl, amountMsats, comment, lud16
   // the proxy introduces, but the proxy is the path where being able to state
   // the amount matters most. An unreadable amount is allowed through; see
   // bolt11AmountMsats.
+  //
+  // An invoice that names NO amount is refused, though (the Coordinator's
+  // review, 2026-12-09): an LNURL-pay invoice always states the amount it was
+  // asked for, and an amountless one lets the payer's side pick the figure.
+  // The human-readable part is everything before the last "1" (bech32's data
+  // part has none), so "lnbc" alone is an invoice with no amount.
+  if (isAmountlessBolt11(data.pr)) {
+    throw new Error(`Invoice names no amount; this leg asked for ${Math.round(amountMsats / 1000).toLocaleString()} sats.`)
+  }
   const invoiceMsats = bolt11AmountMsats(data.pr)
   if (invoiceMsats !== null && invoiceMsats !== amountMsats) {
     throw new Error(
@@ -946,10 +962,19 @@ export function buildShowSiteNoteTemplate({
   const sats = Math.max(0, Math.round(Number(paidSats) || 0))
   const intended = Math.max(sats, Math.round(Number(intendedSats) || 0))
   const failed = Math.max(0, Math.round(Number(legsFailed) || 0))
-  const rawTitle = (episode?.title || '').trim()
-  const title = rawTitle.length > MAX_TITLE_LEN
-    ? rawTitle.slice(0, MAX_TITLE_LEN - 1) + '…'
-    : rawTitle
+  // The show key signs every string below, so each goes through the bots'
+  // untrusted-text rule (untrustedText.js), exactly as the bots' standalone
+  // does: the two notes must read alike, and /api/sign-boost signs content
+  // only when the rule leaves it unchanged.
+  // Cut in code points, as the bots cut it (199 and an ellipsis past 200),
+  // and the rule run again over the cut: "Guest:" left against the ellipsis
+  // is a scheme the oracle would refuse (the Coordinator's predeploy check,
+  // 2026-12-10), so it becomes "Guest: …", as the bots' second pass over the
+  // finished line makes it.
+  const titleCps = Array.from(sanitizeUntrusted(episode?.title, { singleLine: true }))
+  const title = titleCps.length > MAX_TITLE_LEN
+    ? sanitizeUntrusted(titleCps.slice(0, MAX_TITLE_LEN - 1).join('') + '…', { singleLine: true })
+    : titleCps.join('')
   const from = sanitizeShowSender(senderName) || 'A Local Bitcoiner'
   // The cut keeps a mention or a link (a picked GIF's, a voice clip's) whole
   // or drops it (`sliceOutsideMentions`); it is a plain slice for every
@@ -957,7 +982,7 @@ export function buildShowSiteNoteTemplate({
   // clip leaves room for and all of the ledger so far. A GIF rides here as
   // the message's own line, so the 💬 line is followed by its link exactly as
   // the bots print the same message.
-  const msg = sliceOutsideMentions(String(message || '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').trim(), SHOW_NOTE_MAX_MESSAGE)
+  const msg = sliceOutsideMentions(sanitizeUntrusted(message), SHOW_NOTE_MAX_MESSAGE)
   const epNum = episode?.number != null ? String(episode.number) : ''
   const episodeUrl = epNum ? `${SITE_URL}/ep${epNum.padStart(3, '0')}` : pageUrl
   // The 🔗 line is this site's /ep page, as the bot's is (since 2026-11-25,
@@ -1017,19 +1042,13 @@ export function buildShowSiteNoteTemplate({
   return { kind: 1, created_at: Math.floor(Date.now() / 1000), content: lines.join('\n'), tags }
 }
 
-/** Same bounds as `sanitizeSenderName` in externalBoostagram.js: no control
- *  characters (the body is read line by line), no 📱 (the `via` line is what
- *  `clients.py#_VIA_RE` parses), 40 characters. Restated rather than imported
- *  so this module keeps no dependency on the external-boost one. */
-export const SHOW_SENDER_NAME_CHARS = 40
+/** The bots' name rule (untrustedText.js#sanitizeName, their
+ *  `untrusted_text.sanitize_name`): one line, no invisible or control
+ *  characters, no 📱 (the `via` line is what `clients.py#_VIA_RE` parses), an
+ *  unsafe scheme defused, 40 code points. */
+export const SHOW_SENDER_NAME_CHARS = SENDER_NAME_CHARS
 export function sanitizeShowSender(value) {
-  return String(value || '')
-    .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')
-    .replace(/\u{1F4F1}/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, SHOW_SENDER_NAME_CHARS)
-    .trim()
+  return sanitizeName(value)
 }
 
 export function buildEpisodeBoostShareTemplate({

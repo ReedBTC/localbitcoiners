@@ -93,6 +93,77 @@ runner (`payAllLegs.js`) restates the keysend leg rather than importing it:
   asked when it returns null. `leg.recipient.address` stays as published.
   `test-keysend-upgrade.mjs` scans the call sites.
 
+## After the Primal worm (security-site-fixes, 2026-12-10)
+
+On 2026-12-09 a worm spread through primal.net (PrimalHQ/primal-web-app
+#253): a note token like `javascript:...//HTTPs://player.twitch.tv/abc`
+passed a client's unanchored embed regex, became an iframe src, stole keys
+and NWC strings and reposted itself. The Coordinator reviewed this site and
+the bots read-only (no live hole of that kind here); these are the site's
+fixes. Things that fail silently if missed:
+
+- **An invoice must demand exactly what was asked for.** The zap
+  (`boost-actions.js`) and the merch checkout (`merch.js#fetchInvoice`) ask a
+  stranger's LNURL endpoint for an invoice and the wallet pays whatever the
+  bolt11 says, silently over NWC. Both refuse, before any pay call, an
+  invoice whose amount is not the one asked for, has none, or cannot be read
+  (`assets/js/bolt11-amount.js`, `scripts/test-bolt11-amount.mjs`, which
+  scans the call sites). The widget's boost legs refused a mismatch already
+  and now refuse an amountless invoice (`isAmountlessBolt11` in
+  `fetchLnurlInvoice`); an unreadable amount still passes there, by its own
+  documented rule.
+- **Feed HTML is read through DOMParser, never innerHTML on the page**
+  (`stripHtml` in `index.html` and `episodes.html`; `<img onerror>` in a
+  description ran). The public CORS proxies (allorigins, corsproxy) are
+  gone: they chose the XML these pages render and cache in localStorage.
+  `/api/rss` is the only source.
+- **The show key signs only text the untrusted-text rule leaves unchanged.**
+  `login-widget/src/lib/untrustedText.js` is the JavaScript copy of the bots'
+  `bots/shared/untrusted_text.py` (its docstring is the rule: line breaks to
+  LF, invisible, bidi and control characters removed, an unsafe scheme
+  glued to its next character given a space, names one line of 40 code
+  points). The show, Podcast Boosts and donation builders apply it to every
+  stranger's string (another podcast's titles included), and
+  `/api/sign-boost` refuses content that is not a fixed point
+  (`untrustedTextClean`), importing the rule through the edge bundle
+  (`nostr-sign-entry.js`), so there is no third copy. No lookbehind in the
+  JS copy: a regex literal with one is a SyntaxError on Safari before 16.4
+  and would stop the whole bundle. `scripts/test-untrusted-text.mjs` runs
+  it against the bots' vectors where the bots keep them
+  (`bots/shared/fixtures/untrusted_text_vectors.json`, never a copy); the
+  show note and the bots' standalone stay byte-identical only while both
+  sides apply one rule, so change both in step.
+  The song's 🎵 text (both the line and the receipt's `remote_title`) is
+  one line of 200 code points under the rule, and the 🎙️ title one line
+  cut at 199 code points and "…" past 200, as the bots cut them.
+- **`window.LBLogin` never hands out the signer** (any script on the origin
+  can reach it). `getNDK` only throws "This page is out of date. Reload it"
+  (kept one release for a page script cached from before; delete it after);
+  `getUser()` and `onChange` give a frozen `{ pubkey, npub, profile }` copy
+  (`publicUser`, through `pageListeners`), because the NDKUser's
+  `.ndk.signer` holds the nsec or the NIP-46 client secret. The widget's own
+  components (`useSharedUser`, through `listeners`) keep the NDKUser: they
+  read stub flags off it, and handing them the copy made a restoring
+  session look signed in (the Coordinator's predeploy check). Pages use
+  `fetchOwnEvents(kinds)` (the like and repost bars) and
+  `encryptFor(hex, text, 'nip44' | 'nip04')` (the merch seal, the legacy
+  DM); their `getNDK` calls remain only as the fallback for a cached older
+  widget. `signEvent` / `signAndPublish` sign only `PAGE_SIGN_KINDS`
+  (1, 4, 6, 7, 13, 16, 9734); a page needing another kind adds it there.
+  A remote signer is asked for `sign_event:<kind>` (`NC_SIGN_KINDS` in
+  `LoginScreen.jsx`, every kind the site signs with the member's key), never
+  `sign_event` wholesale; a kind missing there is not refused, the signer
+  asks the member. `scripts/test-widget-api.mjs` holds all of this. Reed,
+  2026-12-10: no widget confirmation on every payment and no per-session
+  sat cap (a worse experience for little gain once these are in place).
+- **The service worker deletes every cache not named by its VERSION,
+  exactly** (`CURRENT_CACHES`); a prefix test kept `lb-v127-…` under
+  `lb-v12`. The widget stays stale-while-revalidate (Reed, 2026-12-10: the
+  VERSION bump on every deploy already replaces it).
+- **Not done yet: the Content Security Policy** (`'unsafe-inline'` and
+  `'unsafe-eval'` in every page's meta tag and the `/ep###` head). Reed,
+  2026-12-10: a separate branch after this one, Report-Only first.
+
 ## A phone stays logged in, and the login modal opens behind a tap (lb-session-report, 2026-12-06)
 
 Ported from OnlyBoosts (their 059d1ab0, 2026-10-29). A NIP-46 login (Amber,
