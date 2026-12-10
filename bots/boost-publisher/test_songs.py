@@ -147,7 +147,10 @@ i["intended_msats"] = 100_000
 i = songs.place(i, cache())
 check("a 100-sat boost's show leg floored at 1 sat still verifies", i["song_verified"])
 bad = dict(NAMED, title="Bitcoin Money\n#spam")
-check("a stated title over two lines is ignored", songs.song_line(dict(i, site_song_named=bad)) is None)
+check("a stated title over two lines is one line, as the site prints it",
+      songs.song_line(dict(i, site_song_named=bad)) == "🎵 Bitcoin Money #spam")
+check("a stated title in a scheme other than http(s) is broken up",
+      songs.song_line(dict(i, site_song_named=dict(NAMED, title="javascript:alert(1)"))) == "🎵 javascript: alert(1)")
 leg = {"tags": [["d", "x"], ["remote_feed_guid", SONG_FEED], ["remote_item_guid", SONG_ITEM], ["remote_pct", "97"]]}
 check("the leg event's tags read as the pick", bf._song_tags_of({t[0]: t[1] for t in leg["tags"]}) == PICK)
 rcpt = {"created_at": 2, "tags": [["type", "boost_receipt"], ["remote_feed_guid", SONG_FEED],
@@ -217,6 +220,10 @@ check("no song, no line: the note is as it was", "🎵" not in format_note_from_
 
 print("\nthe tags")
 c = cache()
+c["guid_to_fountain"] = {EP: {"guid": EP, "title": "ATL BitLab | Ep. 040", "guests": [], "fountain_id": None}}
+check("an item guid the LB feed does not list gets no episode pair (nor a song pair)",
+      not [t for t in bot.note_tags(bot.TAGGED, [], dict(i, item_guid="not-ours"), cache())
+           if t[0] == "i" and "item" in t[1]])
 tags = bot.note_tags(bot.TAGGED, [], i, c)
 it = [t for t in tags if t[0] in ("i", "k")]
 check("show pair, episode pair, then the song's pair with no k", it == [

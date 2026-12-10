@@ -47,6 +47,7 @@ import xml.etree.ElementTree as ET
 import requests
 
 import ob_engine
+from untrusted_text import sanitize_untrusted, TITLE_CHARS
 from boost_formatter import (
     OUR_VALUE_ADDRESSES, LB_FEED_GUID, build_rss_item_index, resolve_item_guid,
 )
@@ -176,6 +177,10 @@ def _pi_get(path, params, key, secret, timeout=15):
     return r.json()
 
 
+def _song_text(text):
+    return sanitize_untrusted(text, single_line=True, limit=TITLE_CHARS)
+
+
 def song_line(info, config=None, cache=None, pi_get=_pi_get):
     """'🎵 <title>' for the song `info` names, '🎵 <title> - <artist>' from
     Podcast Index when the remoteItem carries no title, or None."""
@@ -184,11 +189,14 @@ def song_line(info, config=None, cache=None, pi_get=_pi_get):
         return None
     # The site prints its own line and stamps the text on the receipt; the
     # same words keep the bot's fallback note identical to the site's.
-    stated_title = ((info.get("site_song_named") or {}).get("title") or "").strip()
-    if stated_title and "\n" not in stated_title and "\r" not in stated_title and len(stated_title) <= 200:
+    # Every song text goes through the untrusted-text rule (one line, 200 code
+    # points): the receipt's remote_title is the payer's to write, and the
+    # site sanitizes its line and remote_title the same way.
+    stated_title = _song_text((info.get("site_song_named") or {}).get("title"))
+    if stated_title:
         return f"🎵 {stated_title}"
-    if (song.get("title") or "").strip():
-        return f"🎵 {song['title'].strip()}"
+    if _song_text(song.get("title")):
+        return f"🎵 {_song_text(song['title'])}"
     store = cache.setdefault("song_titles", {}) if cache is not None else {}
     k = (song["feed_guid"], song["item_guid"])
     if k not in store:
@@ -201,8 +209,9 @@ def song_line(info, config=None, cache=None, pi_get=_pi_get):
                              key, secret) or {}).get("episode") or {}
                 title = (ep.get("title") or "").strip()
                 artist = (ep.get("feedAuthor") or ep.get("author") or "").strip()
-                if title:
-                    store[k] = f"🎵 {title}" + (f" - {artist}" if artist else "")
+                text = _song_text(f"{title} - {artist}" if title and artist else title)
+                if text:
+                    store[k] = f"🎵 {text}"
             except Exception as e:
                 print(f"  [song] no title for {song['item_guid'][:12]}...: {type(e).__name__}")
     return store[k]

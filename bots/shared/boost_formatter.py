@@ -28,11 +28,14 @@ import websocket
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
+import urllib.parse
 
 _BOTS_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BOTS_ROOT / "shared"))
 from nostr_utils import hex_to_npub, npub_to_hex, scrape_fountain_episode
 import ob_engine
+from safe_fetch import safe_get, host_is
+from untrusted_text import sanitize_untrusted, sanitize_name, APP_NAME_CHARS, TITLE_CHARS
 # The feed registry: which show a payment belongs to, and which of our Alby Hub
 # wallets feed this show's pipeline. Every feed-identity constant in this module
 # is a view onto feeds.LB, so a show is described in exactly one place.
@@ -422,9 +425,10 @@ def _keysend_feed_meta(boostagram):
 #   a mention. Change one side and change the other; test_mentions.py pins
 #   this side.
 #
-# nevent / naddr keep the older, looser rule outside links (not already
-# nostr:-prefixed, not glued to a preceding word character). The site does not
-# rewrite those at all.
+# A bare nevent / naddr is left as typed (2026-12-10, the security review
+# after the Primal worm): the rewrite made the show's note quote any event a
+# stranger named, and the site never rewrote them, so the two notes differed.
+# A booster who types nostr:nevent1... gets the quote they asked for.
 #
 # JavaScript's \s, spelled out: Python's differs at U+FEFF and \x1c-\x1f, and
 # where a link ends decides what is inside it.
@@ -435,10 +439,6 @@ NPUB_MENTION_RE = re.compile(
     rf'({_LINK_SRC})'
     rf'|(^|[{_JS_SPACE}(\[{{"\'\u201c\u2018,;!\u2014\u2013])@?(npub1[02-9ac-hj-np-z]+)(?!\w)',
     re.IGNORECASE,
-)
-EVENT_MENTION_RE = re.compile(
-    rf'({_LINK_SRC})'
-    r'|(?<!nostr:)(?<!\w)@?(n(?:event|addr)1[02-9ac-hj-np-z]+)'
 )
 
 # Some upstream clients (notably some Nostr-driven Fountain wrappers) construct
@@ -456,14 +456,10 @@ def _npub_mention(m):
         return m.group(0)
     return f'{lead}nostr:{npub}'
 
-def _event_mention(m):
-    link, entity = m.groups()
-    return link if link else f'nostr:{entity}'
-
 def nostrify_mentions(text):
     if not text:
         return text
-    return EVENT_MENTION_RE.sub(_event_mention, NPUB_MENTION_RE.sub(_npub_mention, text))
+    return NPUB_MENTION_RE.sub(_npub_mention, text)
 
 # Fountain (since ~May 2026) appends a machine-generated trailer to the stored
 # comment text of every boost: the episode permalink followed by a nostr: quote
@@ -1354,7 +1350,7 @@ def _fountain_episode_feed(episode_url, cache):
         return fc[episode_url]
     verdict = "unknown"
     try:
-        html = requests.get(episode_url, timeout=10).text
+        html = safe_get(episode_url, hosts=("fountain.fm",)).text
         if LB_SHOW_ID in html or LB_FEED_GUID in html:
             verdict = "lb"
         else:
@@ -1426,7 +1422,7 @@ def _unknown_host_feed(episode_url, cache):
         return uc[episode_url]
     verdict = "unknown"
     try:
-        resp = requests.get(episode_url, timeout=10)
+        resp = safe_get(episode_url)
         resp.raise_for_status()
         html_text = resp.text
         low = html_text.lower()
@@ -1605,16 +1601,19 @@ def classify_lb_tx(tx, cache=None):
 
     m = LB_WEBSITE_RE.match(desc.strip())
     if m:
-        return _classify_website(tx, m.group(1), payment_hash, settled_at, our_msats, cache)
+        return bound_claimed_total(
+            _classify_website(tx, m.group(1), payment_hash, settled_at, our_msats, cache), cache)
 
     if desc.startswith("rss::payment::boost"):
-        return _classify_bolt11_boost(tx, desc, payment_hash, settled_at, our_msats, cache)
+        return bound_claimed_total(
+            _classify_bolt11_boost(tx, desc, payment_hash, settled_at, our_msats, cache), cache)
 
     if desc.startswith("rss::payment::stream"):
         return _classify_fountain_stream(tx, desc, payment_hash, settled_at, our_msats, cache)
 
     if boostagram.get("action") == "boost":
-        return _classify_keysend(tx, boostagram, payment_hash, settled_at, our_msats, cache)
+        return bound_claimed_total(
+            _classify_keysend(tx, boostagram, payment_hash, settled_at, our_msats, cache), cache)
 
     # General LB donations: V4V 2.0 boosts to localbitcoiners@getalby.com that
     # don't carry an episode tag (LocalBitcoinersEp NNN). Confirmed by the
@@ -1625,6 +1624,69 @@ def classify_lb_tx(tx, cache=None):
         return _classify_lb_donation(tx, payment_hash, settled_at, our_msats, cache)
 
     return None
+
+# A claimed total is the payer's word: a keysend's valueMsatTotal, a payment
+# descriptor's value_msat_total, a website receipt's amount, a boost page's
+# figure. The security review of 2026-12-10 (item e): a 1-sat payment claiming
+# 5,000,000 would top the weekly board. OnlyBoosts credits a total only when
+# its leg is that total's share (_amount_check); here two legs of one website
+# boost can land on this hub and some apps pay unevenly (a PodcastGuru boost
+# of 6969 landed half our share), so the bound is looser: the total is refused
+# only when our leg is under a third of the SMALLEST share the feed gives us
+# for that episode, a song playing included. Measured 2026-12-10 over every
+# claimed total in the ledger: none is refused. A refused total is rebuilt
+# from our leg, as a boost that states none is.
+CLAIM_SHARE_SLACK = 3
+CLAIM_SLACK_MSATS = 2000
+
+def _min_song_factor(info, cache):
+    """The smallest fraction of the show's share left while a song in the
+    episode plays (1.0 when it has no song windows)."""
+    try:
+        import songs
+        feed = songs.show_feed(cache) or {}
+        item = feed.get("items", {}).get(resolve_item_guid(info, cache) or "") or {}
+        pcts = [float(sp.get("remote_pct") or 0) for sp in item.get("splits") or []]
+        return max(0.0, (100 - max(pcts)) / 100) if pcts else 1.0
+    except Exception:
+        return 1.0
+
+def bound_claimed_total(info, cache):
+    """`info` with a claimed total our leg cannot support replaced by the
+    reconstruction from our leg (see CLAIM_SHARE_SLACK)."""
+    if not info or info.get("source") not in ("keysend", "website", "fountain_boost"):
+        return info
+    our, total = int(info.get("our_msats") or 0), int(info.get("total_msats") or 0)
+    if our <= 0 or total <= our:
+        return info
+    share, method = resolve_divisor(info.get("settled_at") or "", cache, info.get("item_guid"),
+                                    info.get("episode_number"), info.get("show_level"), our,
+                                    label=f"bound {(info.get('payment_hash') or '')[:12]}")
+    floor = share * _min_song_factor(info, cache)
+    if share <= 0 or floor <= 0 or total <= our / floor * CLAIM_SHARE_SLACK + CLAIM_SLACK_MSATS:
+        return info
+    rebuilt = round(our / share)
+    print(f"  [amount] {info['payment_hash'][:12]}... claims {total // 1000} sats but our leg is "
+          f"{our // 1000}; refused, rebuilt as {rebuilt // 1000} ({method} {share:.2f})")
+    info.update(total_msats=rebuilt, total_sats=round(rebuilt / 1000),
+                intended_sats=min(int(info.get("intended_sats") or 0), round(rebuilt / 1000)) or round(rebuilt / 1000),
+                divisor=share, claimed_total_refused=total,
+                amount_method=f"{method} {share:.2f} (claimed {total // 1000} refused)")
+    return info
+
+def claimed_stream_total_sats(our_sats, claimed_msats):
+    """A stream's claimed total in sats, bounded like a boost's against the
+    channel's usual share (a stream names no episode here). A value that is not
+    a number counts as none."""
+    try:
+        claimed = int(claimed_msats or 0)
+    except (TypeError, ValueError):
+        claimed = 0
+    if claimed <= 0:
+        return our_sats
+    total = round(claimed / 1000)
+    ceiling = our_sats / DIVISOR_V3 * CLAIM_SHARE_SLACK + CLAIM_SLACK_MSATS / 1000
+    return total if total <= ceiling else round(our_sats / DIVISOR_V3)
 
 def _new_info(source, payment_hash, settled_at, our_msats, total_msats, divisor):
     """Build a BoostInfo with the per-source overlay fields zeroed out. Each
@@ -1872,6 +1934,9 @@ def _classify_website(tx, ep_num_padded, payment_hash, settled_at, our_msats, ca
     # hasn't yet backfilled the contentLink.
     rss_index   = build_rss_item_index(cache)
     rss_entry   = rss_index.get(item_guid) or {}
+    # The feed's own title when the episode is ours: the 30078's tag is the
+    # payer's to write (the site prints the feed's title too).
+    episode_title = rss_entry.get("title") or episode_title
     fountain_id = rss_entry.get("fountain_id")
     guests      = rss_entry.get("guests", [])
     if not fountain_id:
@@ -1971,8 +2036,27 @@ _DESCRIPTOR_LEG_SLACK_MSATS = 1000
 
 def fetch_boost_descriptor(url):
     """The raw x-rss-payment JSON behind a boost URL, or None. A name of its
-    own so the tests can stand in for the network."""
-    return ob_engine.boostagram.fetch_descriptor(url)
+    own so the tests can stand in for the network.
+
+    OnlyBoosts' fetch_descriptor (HEAD, then GET, the header alone) restated
+    over safe_get: theirs follows redirects anywhere, and this URL is the
+    payer's to choose."""
+    bg = ob_engine.boostagram
+    for method in ("HEAD", "GET"):
+        try:
+            r = safe_get(url, method=method, timeout=bg.DESCRIPTOR_TIMEOUT, max_bytes=256 * 1024)
+        except Exception:
+            continue
+        raw = r.headers.get("x-rss-payment")
+        if not raw or len(raw) > bg.MAX_HEADER_CHARS:
+            continue
+        try:
+            data = json.loads(urllib.parse.unquote(raw))
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
 
 
 def read_boost_descriptor(desc, cache):
@@ -2122,11 +2206,11 @@ def _classify_fountain_boost(tx, desc, payment_hash, settled_at, our_msats, cach
         episode_id  = parsed.get("episode_id")
 
         # Castamatic dispatch — its URL is a public boost-metadata endpoint.
-        if episode_url and _boost_page_host(episode_url).endswith("castamatic.com"):
+        if episode_url and host_is(episode_url, "castamatic.com"):
             return _classify_castamatic_boost(tx, parsed, payment_hash, settled_at, our_msats, cache)
 
         # Tardbox / BoostMeBitch dispatch — its URL is a public HTML boost page.
-        if (episode_url and _boost_page_host(episode_url).endswith("tardbox.com")
+        if (episode_url and host_is(episode_url, "tardbox.com")
                 and "/boost/" in episode_url):
             return _classify_tardbox_boost(tx, parsed, payment_hash, settled_at, our_msats, cache)
 
@@ -2294,7 +2378,7 @@ def _classify_castamatic_boost(tx, parsed, payment_hash, settled_at, our_msats, 
     else:
         boost_data = {}
         try:
-            resp = requests.get(boost_url, timeout=10)
+            resp = safe_get(boost_url, hosts=("castamatic.com",))
             resp.raise_for_status()
             boost_data = resp.json()
         except Exception as e:
@@ -2481,7 +2565,7 @@ def _classify_tardbox_boost(tx, parsed, payment_hash, settled_at, our_msats, cac
     else:
         page = {}
         try:
-            resp = requests.get(boost_url, timeout=10)
+            resp = safe_get(boost_url, hosts=("tardbox.com",))
             resp.raise_for_status()
             page = _parse_tardbox_page(resp.text)
         except Exception as e:
@@ -2740,7 +2824,7 @@ def _classify_keysend(tx, boostagram, payment_hash, settled_at, our_msats, cache
     # above find none, and a keysend with no episode_id is skipped by the
     # publisher as a livestream boost. Same fallback as the Castamatic and
     # website paths.
-    if not (episode_url and "fountain.fm" in episode_url):
+    if not (episode_url and host_is(episode_url, "fountain.fm")):
         episode_number = _extract_episode_number(episode_title_raw)
         fountain_id = _ensure_episode_id_map(cache).get(episode_number) if episode_number else None
         if fountain_id:
@@ -2748,11 +2832,11 @@ def _classify_keysend(tx, boostagram, payment_hash, settled_at, our_msats, cache
             print(f"  [info] keysend boost {payment_hash[:12]}... — using episode_id_map fallback for Ep {episode_number} → {fountain_id}")
 
     guests = []
-    if episode_url and "fountain.fm" in episode_url:
+    if episode_url and host_is(episode_url, "fountain.fm"):
         _, guests = scrape_fountain_episode(episode_url)
 
     episode_id = None
-    if episode_url and "fountain.fm" in episode_url:
+    if episode_url and host_is(episode_url, "fountain.fm"):
         em = re.search(r'fountain\.fm/episode/([^/?\s]+)', episode_url)
         if em:
             episode_id = em.group(1)
@@ -2770,7 +2854,11 @@ def _classify_keysend(tx, boostagram, payment_hash, settled_at, our_msats, cache
         episode_url       = LB_SHOW_URL
 
     value_msat  = boostagram.get("valueMsatTotal") or boostagram.get("value_msat_total") or 0
-    total_msats = int(value_msat) if value_msat else our_msats
+    try:
+        total_msats = int(value_msat) if value_msat else our_msats
+    except (TypeError, ValueError):
+        total_msats = our_msats       # a total that is not a number is none
+    total_msats = max(total_msats, our_msats)
 
     info = _new_info("keysend", payment_hash, settled_at, our_msats, total_msats, 1.0)
     info.update({
@@ -2878,6 +2966,13 @@ def build_podcast_guid_tags(info, cache=None):
     resolve_item_guid. Mirrors the i/k pairs BoostMeBitch emits."""
     tags = [["i", f"podcast:guid:{LB_FEED_GUID}"], ["k", "podcast:guid"]]
     item_guid = resolve_item_guid(info, cache)
+    # A keysend or a website 30078 states its item guid as the sender typed
+    # it. Only an episode of our feed is tagged; anything else would file the
+    # show's note under somebody else's item.
+    if item_guid and cache is not None and item_guid not in build_rss_item_index(cache):
+        print(f"  [warn] item guid {item_guid[:40]!r} is not an episode of the LB feed; "
+              f"the note carries the show's pair only")
+        item_guid = None
     if item_guid:
         tags.append(["i", f"podcast:item:guid:{item_guid}"])
         tags.append(["k", "podcast:item:guid"])
@@ -2935,10 +3030,14 @@ def _sender_display(info):
                                          but no cryptographic identity)
     - website with no sender or name:   explicit "Anon" (V4V 2.0 convention)
     - everything else:                  None (line omitted)"""
-    if info["sender_npub"]:
+    # Both arrive as a stranger typed them (a keysend TLV, a 30078 tag): an
+    # npub that does not decode is not printed as one, and a name gets the
+    # untrusted-text rule (untrusted_text.py).
+    if npub_to_hex(info.get("sender_npub") or "") is not None:
         return f"nostr:{info['sender_npub']}"
-    if info.get("sender_name"):
-        return info["sender_name"]
+    name = sanitize_name(info.get("sender_name"))
+    if name:
+        return name
     if info["source"] == "website":
         return "Anon"
     return None
@@ -2968,6 +3067,20 @@ def episode_page_url(info):
         return None
     return f"{LB_EPISODE_PAGE}{int(num):03d}"
 
+# The only 🔗 URLs a note prints: ones the bots build themselves. A keysend's
+# boostLink arrives as a stranger typed it, in any scheme.
+_BUILT_EPISODE_URL_RE = re.compile(r"https://fountain\.fm/(?:episode|show)/[A-Za-z0-9_-]{1,64}")
+
+def built_episode_url(url):
+    """`url` when it is a Fountain episode or show page in the shape the bots
+    build (`https://fountain.fm/episode/<id>`), else None."""
+    url = (url or "").strip()
+    return url if _BUILT_EPISODE_URL_RE.fullmatch(url) else None
+
+def valid_npubs(npubs):
+    """The entries of `npubs` that decode as npubs, in order, without repeats."""
+    return list(dict.fromkeys(n for n in (npubs or []) if isinstance(n, str) and npub_to_hex(n)))
+
 def format_note_from_info(info):
     """Build the boost-publisher kind-1 note text from a BoostInfo dict.
     Matches the prior format_note layout exactly so production note format is
@@ -2975,10 +3088,18 @@ def format_note_from_info(info):
     with app_name='localbitcoiners.com' and an explicit 'Anon' sender line
     when the kind 30078 sender tag is empty."""
     sender_display = _sender_display(info)
-    message        = info["message"]
+    # Every field below that a stranger could have written goes through the
+    # untrusted-text rule (untrusted_text.py, the site's rule too); the
+    # ledger, the wall and the donor-note matching keep the raw text.
+    message        = sanitize_untrusted(info["message"])
+    app_name       = sanitize_untrusted(info.get("app_name"), single_line=True,
+                                        limit=APP_NAME_CHARS) or "unknown app"
+    title          = sanitize_untrusted(info.get("episode_title"), single_line=True)
+    if len(title) > TITLE_CHARS:      # the site's cut (MAX_TITLE_LEN), in code points
+        title = title[:TITLE_CHARS - 1] + "…"
 
     lines = ["⚡ New boost on Local Bitcoiners!"]
-    amount_line = f"💰 {info['total_sats']} sats 📱 via {info['app_name']}"
+    amount_line = f"💰 {info['total_sats']} sats 📱 via {app_name}"
     # Partial website boost: the headline is the sats that ACTUALLY landed;
     # annotate with the donor's intended total and the failed-leg count. Only
     # website boosts expose per-leg outcomes, so legs_failed is 0 for every
@@ -3009,17 +3130,19 @@ def format_note_from_info(info):
     for emoji, url in web_links_for_message(message):
         lines.append(f"{emoji} {url}")
 
-    if info["episode_title"]:
-        line = f"🎙️ {info['episode_title']}"
-        if info["guests"]:
-            line += " - Guest(s): " + " & ".join(f"nostr:{n}" for n in info["guests"])
+    if title:
+        line = f"🎙️ {title}"
+        guests = valid_npubs(info.get("guests"))
+        if guests:
+            line += " - Guest(s): " + " & ".join(f"nostr:{n}" for n in guests)
         lines.append(line)
-        # A boost made during a song names it (songs.py). The website never
-        # sets this, so its show note stays byte-identical to this one.
-        if info.get("song_line"):
-            lines.append(info["song_line"])
+        # A boost made during a song names it (songs.py). The text can be the
+        # website receipt's remote_title, so it is untrusted too.
+        song_line = sanitize_untrusted(info.get("song_line"), single_line=True, limit=TITLE_CHARS + 10)
+        if song_line:
+            lines.append(song_line)
 
-    link = episode_page_url(info) or info["episode_url"]
+    link = episode_page_url(info) or built_episode_url(info.get("episode_url"))
     if link:
         lines.append(f"🔗 {link}")
 
