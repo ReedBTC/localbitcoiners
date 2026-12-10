@@ -711,29 +711,8 @@ SONG_RECEIPT_HOLD_SEC = 3600
 
 
 def ledger_song_pct(info):
-    """The song's percentage of this boost for the ledger, or None.
-
-    Another app's boost: the song songs.place named AND verified (our leg was
-    the show's in-song share of a stated total). An unverified song (no total,
-    or a leg that fits neither share) books as the show's, as before: its
-    total_sats is itself a reconstruction from our leg.
-
-    A website boost: the booster picked the song (the per-leg 30078) and the
-    receipt names it, or no receipt ever came (the pick is the best reading;
-    the site refuses the song option before paying when the wallet cannot
-    keysend). A receipt that names no song means the song's leg failed: the
-    show's split of what landed."""
-    song = info.get("song")
-    if info.get("source") == "website":
-        pick = info.get("site_song_intent")
-        if not pick or not info.get("played"):
-            return None
-        if info.get("site_receipts") and not info.get("song_verified"):
-            return None
-        return info["played"]["remote_pct"]
-    if song and info.get("song_verified"):
-        return song["remote_pct"]
-    return None
+    """songs.booked_song_pct: one decision for the ledger and the wall."""
+    return songs.booked_song_pct(info)
 
 # Era-3 boundary: from this moment on, each episode's split lives in its
 # own <podcast:value> item block in the RSS feed. Boosts settling at/after
@@ -1158,11 +1137,17 @@ def apply_value_splits(rows, rss_blocks, csv_rules, snapshot=None):
                 unmatched_nums[num] += 1
                 continue
             if song_pct:
-                # During a song the show's recipients share what the song left.
-                pcts = {c: v * (100 - song_pct) / 100 for c, v in pcts.items()}
-                pcts["song_sats"] = song_pct
+                # During a song: the song's sats first, by OnlyBoosts' rounding
+                # (songs.split_song_sats, so the ledger, the wall card and
+                # OnlyBoosts give the same two figures), then the show's
+                # recipients share the rest in their own proportions.
+                song_sats, show_sats = songs.split_song_sats(total, song_pct)
+                buckets = _apportion(show_sats, pcts) if show_sats > 0 else {c: 0 for c in pcts}
+                buckets = {c: buckets.get(c, 0) for c in SPLIT_COLUMNS}
+                buckets["song_sats"] = song_sats
                 label = f"{label}+song({song_pct:g})"
-            buckets = _apportion(total, pcts)
+            else:
+                buckets = _apportion(total, pcts)
 
         for c, v in buckets.items():
             row[c] = v
