@@ -147,7 +147,10 @@ i["intended_msats"] = 100_000
 i = songs.place(i, cache())
 check("a 100-sat boost's show leg floored at 1 sat still verifies", i["song_verified"])
 bad = dict(NAMED, title="Bitcoin Money\n#spam")
-check("a stated title over two lines is ignored", songs.song_line(dict(i, site_song_named=bad)) is None)
+check("a stated title over two lines is one line, as the site prints it",
+      songs.song_line(dict(i, site_song_named=bad)) == "🎵 Bitcoin Money #spam")
+check("a stated title in a scheme other than http(s) is broken up",
+      songs.song_line(dict(i, site_song_named=dict(NAMED, title="javascript:alert(1)"))) == "🎵 javascript: alert(1)")
 leg = {"tags": [["d", "x"], ["remote_feed_guid", SONG_FEED], ["remote_item_guid", SONG_ITEM], ["remote_pct", "97"]]}
 check("the leg event's tags read as the pick", bf._song_tags_of({t[0]: t[1] for t in leg["tags"]}) == PICK)
 rcpt = {"created_at": 2, "tags": [["type", "boost_receipt"], ["remote_feed_guid", SONG_FEED],
@@ -217,6 +220,10 @@ check("no song, no line: the note is as it was", "🎵" not in format_note_from_
 
 print("\nthe tags")
 c = cache()
+c["guid_to_fountain"] = {EP: {"guid": EP, "title": "ATL BitLab | Ep. 040", "guests": [], "fountain_id": None}}
+check("an item guid the LB feed does not list gets no episode pair (nor a song pair)",
+      not [t for t in bot.note_tags(bot.TAGGED, [], dict(i, item_guid="not-ours"), cache())
+           if t[0] == "i" and "item" in t[1]])
 tags = bot.note_tags(bot.TAGGED, [], i, c)
 it = [t for t in tags if t[0] in ("i", "k")]
 check("show pair, episode pair, then the song's pair with no k", it == [
@@ -297,6 +304,70 @@ v = bot.judge(anon, lk, T0 + 60, set(), song=SONG_FEED)
 check("the index down under the song, no npub: a hold", v["decision"] == bot.HOLD)
 check("a boost while the show talks is not matched against the song's notes",
       bot.Look(T0, [SONG_FEED], fetch_index=fetch_index, sweep=lambda g, s: ({}, GOOD)).view(None)[0] == [])
+
+print("\nthe wall record's song fields (the card's \"During <title> by <artist>\" line)")
+import boost_wall  # noqa: E402
+import build_boost_wall as bbw  # noqa: E402
+SONG_XML = f"""<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+<itunes:author>Captain Youth</itunes:author>
+<item><title>Bitcoin Money</title><guid>{SONG_ITEM}</guid></item></channel></rss>""".encode()
+
+
+class Resp:
+    def __init__(self, body):
+        self.content = body
+
+    def raise_for_status(self):
+        pass
+
+
+calls = []
+
+
+def get(url, **kw):
+    calls.append(url)
+    return Resp(SONG_XML)
+
+
+split = dict(songs.place(boost(position=7300.0), cache())["song"], feed_url="https://wavlake.com/feed/music/x")
+c = cache()
+meta = songs.song_meta(split, c, get=get)
+check("guids, the title alone and the channel's artist", meta == {
+    "song_item_guid": SONG_ITEM, "song_feed_guid": SONG_FEED,
+    "song_title": "Bitcoin Money", "song_artist": "Captain Youth"})
+songs.song_meta(split, c, get=get)
+check("the song's feed is read once per run", len(calls) == 1)
+check("the remoteItem's own title wins", songs.song_meta(dict(split, title="BM"), c, get=get)["song_title"] == "BM")
+check("an unreadable song feed keeps the guids", songs.song_meta(split, cache(), get=boom) == {
+    "song_item_guid": SONG_ITEM, "song_feed_guid": SONG_FEED})
+check("no song, no fields", songs.song_meta(None) == {})
+ev = {"id": "e" * 64, "pubkey": "c" * 64, "created_at": 1, "kind": 1, "tags": [], "content": "x"}
+rec = boost_wall.build_record(ev, info={"payment_hash": "ph" * 32, "total_sats": 333}, song=meta)
+check("build_record writes them", rec["song_title"] == "Bitcoin Money" and rec["song_item_guid"] == SONG_ITEM)
+wall = {}
+boost_wall.upsert(wall, boost_wall.build_record(None, info={"payment_hash": "ph" * 32, "total_sats": 333,
+                                                            "settled_at": "2026-12-09T20:38:07Z"}))
+boost_wall.upsert(wall, rec)
+r = next(iter(wall.values()))
+check("upsert carries them onto the payment's record", r.get("song_artist") == "Captain Youth")
+rows = {"ph" * 32: {"payment_hash": "ph" * 32, "total_sats": "333", "song_sats": "324"}}
+check("the ledger's share fills song_sats and show_sats", boost_wall.fill_song_sats(wall, rows) == 1
+      and (r["song_sats"], r["show_sats"]) == (324, 9))
+check("and a second pass changes nothing", boost_wall.fill_song_sats(wall, rows) == 0)
+rows["ph" * 32]["song_sats"] = "0"
+check("a ledger row with no song share clears them (named for readers only)",
+      boost_wall.fill_song_sats(wall, rows) == 1 and "song_sats" not in r and "show_sats" not in r)
+check("a payment the ledger has not booked is left alone", boost_wall.fill_song_sats(wall, {}) == 0)
+bare = {"k": {"payment_hash": "ab" * 32}}
+ledger = {"ab" * 32: {"payment_hash": "ab" * 32, "episode_num": "040", "split_source": "rss(episode_040)+song(97)"}}
+c = cache()
+c["song_meta"] = {("https://wavlake.com/feed/music/x", SONG_ITEM): ("Bitcoin Money", "Captain Youth")}
+check("the build backfills a record its ledger row booked a song for",
+      bbw.backfill_song_fields(bare, ledger, c) == 1 and bare["k"]["song_artist"] == "Captain Youth")
+check("a record that already names its song is left as it is", bbw.backfill_song_fields(bare, ledger, c) == 0)
+ledger["ab" * 32]["split_source"] = "rss(episode_040)+song(50)"
+check("a percentage no split of the episode has names nothing",
+      bbw.backfill_song_fields({"k": {"payment_hash": "ab" * 32}}, ledger, c) == 0)
 
 print("\nall ok" if not FAILURES else f"\n{len(FAILURES)} FAILED")
 sys.exit(1 if FAILURES else 0)

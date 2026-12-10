@@ -62,7 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 from nostr_utils import (
-    load_config, build_zap_splits_for_note, write_dry_run_event, follow_all,
+    load_config, build_zap_splits_for_boost, write_dry_run_event, follow_all,
     with_header_image, STANDALONE_BOOST_IMAGE, npub_to_hex, nsec_to_pubkey_hex,
     sign_event, broadcast_event, NOSTR_RELAYS,
 )
@@ -128,6 +128,11 @@ SHARE_NOTE_HOLD_SEC = 3600
 # The relays are read once per run; a look older than this is taken again
 # before a note is tagged on the strength of it.
 LOOK_MAX_AGE_SEC = 120
+# At most this many notes signed per run (the security review of 2026-12-10,
+# item g). The busiest ten minutes on record published 12. The rest of a
+# bigger batch is held, keeps the cursor behind it and goes out on the next
+# runs; the run that reaches the cap exits 1, so lb-bot-alert opens an issue.
+MAX_PUBLISH_PER_RUN = 25
 
 COVERED, TAGGED, PLAIN, HOLD, SITE = "covered", "tagged", "plain", "hold", "site"
 
@@ -547,6 +552,7 @@ def main():
     newest_ts, seen_ts, held_ts = last_seen, [], []
     follow, report = [], []
     counts = {}
+    signed_this_run, capped = 0, False
 
     def passed(tx):
         nonlocal newest_ts
@@ -712,7 +718,8 @@ def main():
                 note_decision(published_events, ph, decision, why)
                 save_published(pe_file, published_events)
                 boost_wall.upsert(wall, boost_wall.build_record(
-                    event, info=info, standalone_id=info["share_note_id"]))
+                    event, info=info, standalone_id=info["share_note_id"],
+                    song=songs.song_meta(info.get("song"), cache)))
                 wall_dirty = True
             done(SITE, why, note_id=info["share_note_id"])
             if sess:
@@ -721,8 +728,15 @@ def main():
             print()
             continue
 
+        if event is None and not dry and signed_this_run >= MAX_PUBLISH_PER_RUN:
+            capped = True
+            held(tx, ph, f"{MAX_PUBLISH_PER_RUN} notes signed this run already; the next run publishes it")
+            done(HOLD, "publish cap reached")
+            continue
         if event is None:
-            zap_tags = [] if (dry and args.no_zaps) else build_zap_splits_for_note(note, nsec)
+            signed_this_run += 1
+            zap_tags = [] if (dry and args.no_zaps) else build_zap_splits_for_boost(
+                info.get("sender_npub"), info.get("guests"), nsec)
             tags = note_tags(decision, zap_tags, info, cache)
             text = with_header_image(note, STANDALONE_BOOST_IMAGE)
             if dry:
@@ -757,7 +771,8 @@ def main():
         pending.pop(ph, None)
         save_json(PENDING_FILE, pending)
         boost_wall.upsert(wall, boost_wall.build_record(
-            event, info=info, standalone_id=event["id"], donor=donor or None))
+            event, info=info, standalone_id=event["id"], donor=donor or None,
+            song=songs.song_meta(info.get("song"), cache)))
         wall_dirty = True
         done(decision, why, note_id=event["id"], nip73=decision == TAGGED,
              donor_note_id=donor.get("donor_note_id"), donor_match=donor.get("donor_match"))
@@ -783,6 +798,11 @@ def main():
         for u in unrouted:
             print(f"  {u['settled_at']} {u['payment_hash'][:12]}... {u['our_sats']:,} sats  "
                   f"{u['path']:13s} {(u['feed'] or u['feed_title'] or '?'):24s} {u['reason']}")
+
+    # The song's share comes from the ledger, which books a boost a few minutes
+    # after this bot sees it: filled on the first run that finds the row.
+    if not dry and wall and boost_wall.fill_song_sats(wall, boost_wall.ledger_rows() or {}):
+        wall_dirty = True
 
     if wall_dirty and not dry:
         if wall_was_empty and boost_wall.WALL_PATH.exists():
@@ -821,7 +841,9 @@ def main():
     if follow and not dry:
         print(f"\n─── Follow-list update ───\n  {len(set(follow))} sender(s) this run")
         follow_all(follow, nsec, dry_run=False)
-    return 1 if wall_refused else 0     # non-zero raises the unit's OnFailure alert
+    if capped:
+        print(f"\n[warn] the publish cap ({MAX_PUBLISH_PER_RUN}) was reached; the rest are held for the next run")
+    return 1 if (wall_refused or capped) else 0     # non-zero raises the unit's OnFailure alert
 
 
 if __name__ == "__main__":

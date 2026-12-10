@@ -1293,6 +1293,16 @@ track for 3:31). OnlyBoosts' contract (OB-back, 2026-12-09), in
   row in the ledger is re-split at today's feed. The stats page sums the five
   house columns and `total_sats` as gross, so it needs no change; `song_sats`
   is in `sats.json` for whoever wants it.
+- **A wall record names its song** (for the card's "During <title> by
+  <artist>" line, LB-web 2026-12-09): `song_item_guid`, `song_feed_guid`,
+  `song_title` (the title alone, never the 🎵 text) and `song_artist`
+  (`songs.song_meta`: the remoteItem's title, else the song feed item's;
+  the item's itunes:author else the channel's), written by the bot when the
+  note names a song, and by the build's `backfill_song_fields` from a ledger
+  row whose `split_source` ends `+song(P)`. `song_sats` and `show_sats`
+  come from the ledger only (`fill_song_sats`, every bot run and every
+  build), sum to its `total_sats`, and are absent when it booked no song
+  share (a song named for readers only).
 - **A covered boost made during a song goes in `state_songs.json`** beside
   the bot (gitignored), keyed by the covering note's id, in OnlyBoosts' shape
   (`song_record`): Fountain's note names the episode alone, and their
@@ -1319,6 +1329,62 @@ the show's key unless it has `satoshis`; before that its substring fallback
 returned the show as the booster and the show's whole note as the message.
 Four old ledger rows carry that damage (Ep. 007 three times on 2026-04-21,
 Ep. 009 on 2026-05-02).
+
+## What a Stranger Wrote, Under the Show's Key (bots-hardening, 2026-12-10)
+
+The Primal worm of 2026-12-09 spread through a note token that a client's
+unanchored regex took for a Twitch link (`javascript:...//HTTPs://player.twitch.tv/…`).
+The show's notes carry a booster's words under the show's key, so the
+Coordinator's review asked both halves to stop relaying such text, and the
+bots to stop trusting what a payment states. Things that fail silently if
+missed:
+
+- **One untrusted-text rule, two copies.** `bots/shared/untrusted_text.py`
+  (its docstring is the rule) and the widget's `untrustedText.js` must agree
+  character for character, because the site-signed show note and the bots'
+  standalone must read alike. `bots/shared/fixtures/untrusted_text_vectors.json`
+  is the contract: `test_hardening.py` and the site's
+  `scripts/test-untrusted-text.mjs` both read that file. Change the rule, add a
+  vector, and change both copies in one go. In short: line breaks become LF;
+  control, bidi and zero-width characters go (ZWJ and ZWNJ stay); a scheme
+  outside http, https, nostr, lightning and bitcoin gets a space after its
+  colon, never inside an http(s) link; names are one line of 40 code points.
+  It is applied where text is PRINTED (`format_note_from_info`,
+  `songs.song_line`); the ledger, the wall and the donor-note matching keep the
+  raw text, or rule 5's comment match breaks. No message cap is in the rule
+  yet (Reed's call).
+- **The 🔗 line prints only what the bots build** (`/ep###`, else a
+  `fountain.fm/episode|show/<id>` URL), never a keysend's boostLink. A sender
+  or guest prints as `nostr:` only when it decodes as an npub. A bare
+  nevent/naddr in a message is no longer rewritten (the site never did). An
+  item guid is tagged only when the LB feed lists it, and a website boost's
+  🎙️ title is the feed's, not its 30078 tag.
+- **A claimed total is bounded by what landed** (`bound_claimed_total`): it is
+  refused only when our leg is under a third of the smallest share the
+  episode's split gives us, a song window included, and rebuilt from our leg.
+  Every claimed total in the ledger passed on 2026-12-10 (website boosts land
+  two legs here; a PodcastGuru boost landed half its share; Ep. 015 pays us
+  1%), so tighten it only after measuring. Stream totals have the same bound
+  against the flat 33%.
+- **Zap receipts count only from the show's zap server** (`KNOWN_ZAP_SERVERS`
+  in sats-log, plus the lud16's `nostrPubkey` at each run). A new wallet
+  provider's receipts are refused and logged until it resolves or is listed.
+- **Every URL a payment names is fetched through `safe_fetch.safe_get`**:
+  public addresses only (the bots run beside the Start9), default ports,
+  exact host or subdomain (`host_is`, never a substring), redirects checked
+  hop by hop, a size cap. Tests stub `bf.safe_get`, not `requests.get`.
+  DNS rebinding is not covered.
+- **The boost bot signs at most 25 notes a live run** (`MAX_PUBLISH_PER_RUN`)
+  and exits 1 when it hits that; its zap splits are the booster, the guests
+  and the show, never npubs read off the note; `follow_all` publishes nothing
+  when no relay returned the account's kind 3, and a kind 3 or kind 0 is used
+  only when signed by the account (`verify_event`).
+- **The bug-watcher files only a validly signed kind 1 with our tag**
+  (`isFileable` in `bots/bug-watcher/watcher.js`, nostr-tools' `verifyEvent`
+  on a fresh copy of the fields, never the relay's object: the library caches a
+  pass on it), at most five issues a run. Without it a forged event named any
+  npub, Reed's included, as an issue's Reporter. `test-watcher.mjs` holds it.
+  Issue bodies stay untrusted text for any agent that reads them.
 
 ## Backfilled rows in the sats ledger
 

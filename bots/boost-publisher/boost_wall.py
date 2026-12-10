@@ -182,6 +182,15 @@ _META_FIELDS = (
 # The donor's own note, in the order they're written. Same absence rule.
 DONOR_FIELDS = ("donor_note_id", "donor_match", "donor_event")
 
+# A boost made during a song (songs.py): the song the note names, for the
+# card's "During <title> by <artist>" line (LB-web, 2026-12-09). The guids
+# and the title come from the bot at publish (songs.song_meta) or the build's
+# backfill (song_from_ledger); `song_sats` / `show_sats` only from the ledger
+# (fill_song_sats), and only when it booked the song's share: a song named
+# for readers alone carries neither, and the card prints no division.
+SONG_FIELDS = ("song_item_guid", "song_feed_guid", "song_title", "song_artist")
+SONG_SPLIT_FIELDS = ("song_sats", "show_sats")
+
 
 LEDGER_ONLY = "ledger_only"
 PH_PREFIX   = "ph:"
@@ -262,13 +271,14 @@ def load_wall(path=None):
     return out
 
 
-def build_record(event, info=None, standalone_id=None, donor=None):
+def build_record(event, info=None, standalone_id=None, donor=None, song=None):
     """One wall record. `info` is a BoostInfo (or a data/sats.csv row — the field
     names overlap by design); omit it for events with no payment behind them.
     `event` is the show's note, or None for a boost the show published nothing
     for (the record is then the booster's note or the ledger alone).
     `donor` is a donor_notes.DonorNote-shaped dict (donor_event / donor_note_id /
-    donor_match), applied through set_donor_note so its guards run."""
+    donor_match), applied through set_donor_note so its guards run.
+    `song` is songs.song_meta's dict for a boost whose note names a song."""
     rec = {"event": event} if event else {}
     if info:
         meta = {
@@ -301,7 +311,38 @@ def build_record(event, info=None, standalone_id=None, donor=None):
                 rec[k] = int(float(v)) if k == "sats" else v
     if donor:
         set_donor_note(rec, **{k: donor.get(k) for k in DONOR_FIELDS})
+    for k in SONG_FIELDS:
+        if (song or {}).get(k):
+            rec[k] = song[k]
     return rec
+
+
+def fill_song_sats(wall, rows):
+    """Set `song_sats` and `show_sats` on every record that names a song, from
+    the ledger row of its payment (`rows`: payment hash -> data/sats.csv row):
+    the ledger's song_sats and its total_sats less them, so the card's two
+    figures always add up to the ledger's total. A row that booked no song
+    share (song_sats 0 or blank) clears them. A record whose payment the
+    ledger has not booked yet is left alone. Returns how many changed."""
+    changed = 0
+    for rec in wall.values():
+        if not rec.get("song_item_guid") or not rec.get("payment_hash"):
+            continue
+        row = rows.get(rec["payment_hash"])
+        if not row:
+            continue
+        try:
+            song, total = int(row.get("song_sats") or 0), int(row.get("total_sats") or 0)
+        except (TypeError, ValueError):
+            continue
+        want = {"song_sats": song, "show_sats": total - song} if 0 < song <= total else {}
+        have = {k: rec[k] for k in SONG_SPLIT_FIELDS if k in rec}
+        if want != have:
+            for k in SONG_SPLIT_FIELDS:
+                rec.pop(k, None)
+            rec.update(want)
+            changed += 1
+    return changed
 
 
 def settle_kind(rec):
@@ -401,7 +442,7 @@ def upsert(wall, rec):
     merged = dict(wall.pop(old_key))
     if rec.get("event"):
         merged["event"] = rec["event"]
-    for k in _META_FIELDS + DONOR_FIELDS:
+    for k in _META_FIELDS + DONOR_FIELDS + SONG_FIELDS + SONG_SPLIT_FIELDS:
         if k in rec:
             merged[k] = rec[k]
     new_key = card_key(merged)

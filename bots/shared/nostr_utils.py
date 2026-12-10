@@ -120,10 +120,13 @@ def scrape_fountain_episode(episode_url, timeout=10):
               and standard HTML entities decoded; None on failure.
     guests  — list of npub1... strings parsed from a '[guests: npub1..., npub1...]'
               marker in the page HTML (empty list if no marker)."""
+    from safe_fetch import safe_get, host_is
     title  = None
     guests = []
     try:
-        resp = requests.get(episode_url, timeout=timeout)
+        # The URL can come from a boost (a keysend's boostLink, a memo): any
+        # public host for the title, guests only off Fountain's own pages.
+        resp = safe_get(episode_url, timeout=timeout)
         m = re.search(r'<meta property="og:title" content="([^"]+)"', resp.text)
         if m:
             t = m.group(1)
@@ -131,9 +134,10 @@ def scrape_fountain_episode(episode_url, timeout=10):
             t = (t.replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
                   .replace('&quot;', '"').replace('&#x27;', "'"))
             title = t
-        g = re.search(r'\[guests:\s*([^\]]*)\]', resp.text)
+        g = re.search(r'\[guests:\s*([^\]]*)\]', resp.text) if host_is(episode_url, "fountain.fm") else None
         if g and g.group(1).strip():
-            guests = [n.strip() for n in g.group(1).split(",") if n.strip()]
+            guests = [n.strip() for n in g.group(1).split(",")
+                      if n.strip() and npub_to_hex(n.strip()) is not None]
     except Exception as e:
         print(f"  [warn] Fountain scrape failed for {episode_url}: {e}")
     return title, guests
@@ -220,6 +224,8 @@ def get_lud16(hex_pubkey, relays=None):
                 msg    = ws.recv()
                 parsed = json.loads(msg)
                 if parsed[0] == "EVENT" and len(parsed) >= 3:
+                    if not verify_event(parsed[2], hex_pubkey, kind=0):
+                        continue        # a relay's word for someone's wallet is not enough
                     content = json.loads(parsed[2].get("content", "{}"))
                     lud16   = content.get("lud16", "")
                     ws.close()
@@ -230,6 +236,23 @@ def get_lud16(hex_pubkey, relays=None):
         except Exception:
             continue
     return None
+
+def verify_event(raw, author_hex=None, kind=None):
+    """True when `raw` (a relay's EVENT) is signed by its pubkey, its id is the
+    hash of its contents, and, when given, the author and the kind are the ones
+    asked for. A relay can answer anything; nothing it sends is used unchecked."""
+    from pynostr.event import Event
+    try:
+        if author_hex and raw.get("pubkey") != author_hex:
+            return False
+        if kind is not None and raw.get("kind") != kind:
+            return False
+        ev = Event(content=raw.get("content", "") or "", pubkey=raw["pubkey"],
+                   created_at=raw["created_at"], kind=raw["kind"], tags=raw.get("tags", []) or [])
+        ev.sig = raw["sig"]
+        return bool(ev.verify()) and ev.id == raw.get("id")
+    except Exception:
+        return False
 
 def get_follow_list(author_hex, relays=None):
     """Query relays for the author's most recent kind-3 (NIP-02 contact list).
@@ -250,6 +273,9 @@ def get_follow_list(author_hex, relays=None):
                 parsed = json.loads(msg)
                 if parsed[0] == "EVENT" and len(parsed) >= 3:
                     event = parsed[2]
+                    if not verify_event(event, author_hex, kind=3):
+                        print(f"  [follow] {relay} sent a kind 3 that is not the author's; ignored")
+                        continue
                     if best is None or event.get("created_at", 0) > best.get("created_at", 0):
                         best = event
                 elif parsed[0] == "EOSE":
@@ -287,7 +313,12 @@ def follow_all(target_npubs, nsec, relays=None, dry_run=False):
     if not target_hexes:
         return False
 
-    follows, content, _, tags = get_follow_list(author_hex, relays)
+    follows, content, prior_at, tags = get_follow_list(author_hex, relays)
+    if not prior_at:
+        # No relay answered with the account's list. Publishing now would
+        # replace the whole list with this run's follows.
+        print("  [follow] no kind 3 of this account found on any relay; not publishing a list")
+        return False
     follow_set = set(follows)
 
     # Dedupe target_hexes preserving order, then filter to only new additions.
@@ -331,6 +362,17 @@ def build_zap_split_tags(npubs, relays=None):
         else:
             print(f"  [zap] skipping {npub[:20]}... — no lud16 found")
     return tags
+
+def build_zap_splits_for_boost(sender_npub, guests, nsec, relays=None):
+    """Zap splits for a boost note: the booster, the episode's guests and the
+    show, equal weight, each only when it has a lud16. Never read off the note
+    text, which carries the booster's message: every npub a stranger typed
+    there used to take an equal share of the note's zaps (the security review
+    of 2026-12-10, item c)."""
+    author_npub = hex_to_npub(PrivateKey.from_nsec(nsec).public_key.hex())
+    npubs = [n for n in [sender_npub, *(guests or []), author_npub]
+             if isinstance(n, str) and npub_to_hex(n) is not None]
+    return build_zap_split_tags(list(dict.fromkeys(npubs)), relays)
 
 def build_zap_splits_for_note(note_text, nsec, relays=None):
     """Extract npubs mentioned in note text, add the author, and build zap split tags."""

@@ -23,8 +23,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-import { nip19 } from 'nostr-tools'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { nip19, verifyEvent } from 'nostr-tools'
 
 const CONFIG = {
   // Shared bug relay (same one mynostr uses); LB reports are isolated by
@@ -47,6 +47,10 @@ const CONFIG = {
   wsTimeoutMs: 20_000,
   // Title length cap — GitHub issue titles get unwieldy past ~80.
   titleMaxLen: 80,
+  // At most this many issues a run; the rest stay unseen and are filed on
+  // the next runs. A flood of reports then costs an hour, not a hundred
+  // issues in one tick.
+  maxIssuesPerRun: 5,
 }
 
 const __dirname  = path.dirname(fileURLToPath(import.meta.url))
@@ -133,6 +137,24 @@ function eventHasOurTag(ev) {
   return ev.tags.some(t =>
     Array.isArray(t) && t[0] === 't' && t[1] === CONFIG.tag,
   )
+}
+
+// A report is filed only when the event is what it says it is (the security
+// review of 2026-12-10, found by OB-back): its id is the hash of its contents
+// and its signature is by its pubkey, or a forged event could name anyone,
+// Reed included, as the issue's "Reporter". The kind and the tag are checked
+// on the verified event, not on the relay's say-so.
+export function isFileable(ev) {
+  if (!ev || typeof ev !== 'object' || ev.kind !== 1) return false
+  if (!eventHasOurTag(ev)) return false
+  // A fresh object: nostr-tools caches a pass on the event under a symbol,
+  // and nothing cached may vouch for what we file.
+  const { id, pubkey, created_at, kind, tags, content, sig } = ev
+  try {
+    return verifyEvent({ id, pubkey, created_at, kind, tags, content, sig }) === true
+  } catch {
+    return false
+  }
 }
 
 // ─── Issue body construction ──────────────────────────────────────────────────
@@ -286,7 +308,7 @@ async function main() {
     let added = 0
     for (const ev of events) {
       if (!ev?.id) continue
-      if (!eventHasOurTag(ev)) continue
+      if (!isFileable(ev)) continue
       seen.add(ev.id)
       added++
     }
@@ -311,8 +333,16 @@ async function main() {
   let skipped = 0
   for (const ev of events) {
     if (!ev?.id) continue
-    if (!eventHasOurTag(ev)) { skipped++; continue }   // strict tag check
     if (seen.has(ev.id))     { skipped++; continue }   // already filed
+    if (!isFileable(ev)) {                              // kind, tag, id and signature
+      skipped++
+      console.warn(`[bug-watcher] Refused ${String(ev.id).slice(0, 12)}…: not a validly signed kind 1 with our tag`)
+      continue
+    }
+    if (created >= CONFIG.maxIssuesPerRun) {
+      console.warn(`[bug-watcher] ${CONFIG.maxIssuesPerRun} issues this run; the rest wait for the next run`)
+      break
+    }
 
     try {
       const url = createIssue(ev)
@@ -331,7 +361,10 @@ async function main() {
   console.log(`[bug-watcher] Done. created=${created} skipped=${skipped} total-seen=${seen.size}`)
 }
 
-main().catch(e => {
-  console.error(`[bug-watcher] Fatal: ${e.message}`)
-  process.exit(1)
-})
+// Run only when started as a program, so the tests can import isFileable.
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  main().catch(e => {
+    console.error(`[bug-watcher] Fatal: ${e.message}`)
+    process.exit(1)
+  })
+}
