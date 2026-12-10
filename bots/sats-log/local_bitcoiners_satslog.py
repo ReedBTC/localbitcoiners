@@ -89,12 +89,13 @@ from boost_formatter import (
     FEATURABLE_KINDS, _NADDR_RE, _OB_EPISODE_URL_RE, decode_naddr,
     is_boost_shaped, record_unrouted, UNROUTED_COLUMNS, load_episode_id_map,
     should_retry_later, tx_age_sec, load_refused_hashes, refused_this_run, cursor_behind_held,
-    WEBSITE_30078_RETRY_SEC, FEED_UNVERIFIED_HOLD_SEC,
+    WEBSITE_30078_RETRY_SEC, FEED_UNVERIFIED_HOLD_SEC, claimed_stream_total_sats,
 )
 from feeds import LB, identify_feed, is_ingest_tx
+from safe_fetch import safe_get, host_is
 from nostr_utils import (
     load_config, hex_to_npub, npub_to_hex,
-    get_outbox_relays, NOSTR_RELAYS,
+    get_outbox_relays, NOSTR_RELAYS, get_lud16, verify_event,
 )
 from collector_common import push_file_to_vps
 import lnbits_source
@@ -1229,7 +1230,8 @@ def _is_keysend_stream(tx):
 
 def _is_castamatic_stream(tx):
     desc = tx.get("description", "") or ""
-    return desc.startswith("rss::payment::stream") and "castamatic.com" in desc
+    return (desc.startswith("rss::payment::stream")
+            and any(host_is(p, "castamatic.com") for p in desc.split()[1:]))
 
 
 # Stand-in episode ids a boost row gets when its episode's Fountain id was not
@@ -1509,8 +1511,7 @@ def classify_keysend_stream(tx):
     bg = tx.get("boostagram") or {}
 
     our_sats   = round(int(tx.get("amount", 0) or 0) / 1000)
-    gross_msat = bg.get("valueMsatTotal") or bg.get("value_msat_total") or 0
-    total_sats = round(int(gross_msat) / 1000) if gross_msat else our_sats
+    total_sats = claimed_stream_total_sats(our_sats, bg.get("valueMsatTotal") or bg.get("value_msat_total"))
 
     pubkey = bg.get("senderPubkey") or bg.get("sender_pub_key") or bg.get("pubkey")
     npub = ""
@@ -1542,15 +1543,16 @@ def classify_castamatic_stream(tx, castamatic_cache):
     persistently cached (the data is immutable). Returns a stream record dict,
     or None if the fetch failed and we have nothing to work with."""
     desc  = tx.get("description", "") or ""
-    parts = desc.split()
-    url   = parts[-1] if parts else ""
-    if not url.startswith("http"):
+    # The memo's castamatic.com URL (a host match, never a substring: the
+    # payer writes the memo).
+    url   = next((p for p in desc.split()[1:] if host_is(p, "castamatic.com")), "")
+    if not url:
         return None
 
     data = castamatic_cache.get(url)
     if data is None:
         try:
-            data = requests.get(url, timeout=10).json()
+            data = safe_get(url, hosts=("castamatic.com",)).json()
         except Exception as e:
             print(f"  [warn] Castamatic stream fetch failed {url}: {e}")
             data = {}
@@ -1559,8 +1561,7 @@ def classify_castamatic_stream(tx, castamatic_cache):
         return None
 
     our_sats   = round(int(tx.get("amount", 0) or 0) / 1000)
-    gross_msat = data.get("value_msat_total") or 0
-    total_sats = round(int(gross_msat) / 1000) if gross_msat else our_sats
+    total_sats = claimed_stream_total_sats(our_sats, data.get("value_msat_total"))
 
     return {
         "source":      "castamatic_stream",
@@ -2084,6 +2085,33 @@ def parse_zap_receipt(ev):
     }
 
 
+# Who may sign a zap receipt to the show: the zap server behind its lud16.
+# Anyone can publish a kind 9735 that names the show with any amount; before
+# 2026-12-10 (the security review) every one of them was booked. These three
+# signed all 226 receipts on the show's relays that day (79f00d3f is Alby's,
+# lb_v4v@getalby.com); the lud16's current server is added at each run, so a
+# change of wallet keeps counting. A receipt from anyone else is logged and
+# left out.
+KNOWN_ZAP_SERVERS = {
+    "79f00d3f5a19ec806189fcab03c1be4ff81d18ee4f653c88fac41fe03570f432",  # getalby.com, 2026-02 on
+    "f81611363554b64306467234d7396ec88455707633f54738f6c4683535098cd3",  # 166 receipts, 2026-04 to 10
+    "331f242defa4d4626dbd1aad64397dec5690b70894385f3f6963a82d3d1bac3d",  # 1 receipt, 2026-05-21
+}
+
+
+def zap_servers():
+    """KNOWN_ZAP_SERVERS plus the nostrPubkey of the show's lud16 today."""
+    allowed = set(KNOWN_ZAP_SERVERS)
+    try:
+        name, domain = (get_lud16(LB_HEX) or "").split("@", 1)
+        pk = safe_get(f"https://{domain}/.well-known/lnurlp/{name}", max_bytes=64 * 1024).json().get("nostrPubkey")
+        if isinstance(pk, str) and len(pk) == 64:
+            allowed.add(pk.lower())
+    except Exception as e:
+        print(f"  [warn] the show's zap server could not be read ({type(e).__name__}); known servers only")
+    return allowed
+
+
 def run_zaps(state):
     """Query LB's NIP-65 outbox relays for kind 9735 receipts addressed to LB.
     Dedupes by receipt id across relays. Uses state['zap_since'] as the
@@ -2123,6 +2151,8 @@ def run_zaps(state):
     )
     print(f"  Querying {len(relays)} relays for zap receipts since {since_label}...")
 
+    servers = zap_servers()
+    refused = 0
     newest_unix = saved_since
     for relay in relays:
         before = len(seen)
@@ -2135,13 +2165,21 @@ def run_zaps(state):
                 newest_unix = ts
             if eid in seen:
                 continue
+            if not verify_event(ev, kind=9735) or ev.get("pubkey") not in servers:
+                refused += 1
+                print(f"    [refused] receipt {eid[:12]}... signed by {str(ev.get('pubkey'))[:12]}..., "
+                      f"not the show's zap server (or a bad signature)")
+                seen[eid] = None
+                continue
             row = parse_zap_receipt(ev)
             if row:
                 seen[eid] = row
         print(f"    {relay[:48]:48s}  +{len(seen) - before:>4} new  (total: {len(seen)})")
 
     state["zap_since"] = newest_unix
-    return list(seen.values())
+    if refused:
+        print(f"  {refused} receipt(s) refused")
+    return [r for r in seen.values() if r]
 
 
 def write_zaps_csv(rows):

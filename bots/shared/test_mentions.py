@@ -68,8 +68,7 @@ def test_links_are_left_as_typed():
     kept("a link glued to the word before it is a link from its h", f"foohttps://x.com/{A}")
     same("the same npub beside the link is still a mention",
          f"https://x.com/?q={A} and {A}", f"https://x.com/?q={A} and {URI_A}")
-    same("an nevent beside the link is still rewritten",
-         f"https://njump.me/{NEVENT} {NEVENT}", f"https://njump.me/{NEVENT} nostr:{NEVENT}")
+    kept("an nevent beside the link is left as typed", f"https://njump.me/{NEVENT} {NEVENT}")
     same("a link ends at the newline",
          f"https://x.com/{A}\n{A}", f"https://x.com/{A}\n{URI_A}")
     # JavaScript's \s takes U+FEFF and not \x1f; Python's is the other way round.
@@ -115,13 +114,13 @@ def test_npub_must_be_one():
 
 
 def test_events_outside_links():
-    print("nevent / naddr keep the older rule outside links")
-    same("a bare nevent", f"look {NEVENT}", f"look nostr:{NEVENT}")
-    same("an @naddr", f"@{NADDR}", f"nostr:{NADDR}")
+    print("nevent / naddr are never rewritten (2026-12-10)")
+    kept("a bare nevent is left as typed", f"look {NEVENT}")
+    kept("an @naddr is left as typed", f"@{NADDR}")
     kept("already nostr:", f"look nostr:{NEVENT} and nostr:{NADDR}")
     kept("glued to a word", f"x{NEVENT}")
-    same("with an npub in the same message",
-         f"{A} wrote {NADDR}", f"{URI_A} wrote nostr:{NADDR}")
+    same("with an npub in the same message, only the npub is rewritten",
+         f"{A} wrote {NADDR}", f"{URI_A} wrote {NADDR}")
     check("empty and None pass through",
           bf.nostrify_mentions("") == "" and bf.nostrify_mentions(None) is None)
 

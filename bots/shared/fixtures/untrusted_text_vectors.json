@@ -1,0 +1,237 @@
+{
+ "rule": "bots/shared/untrusted_text.py (docstring)",
+ "fields": {
+  "message": "multi-line, no cap yet",
+  "name": "single line, 40 code points"
+ },
+ "vectors": [
+  {
+   "field": "message",
+   "input": "Great show! Loved the meetup segment.",
+   "output": "Great show! Loved the meetup segment.",
+   "why": "plain text is untouched"
+  },
+  {
+   "field": "message",
+   "input": "javascript:alert(1)",
+   "output": "javascript: alert(1)",
+   "why": "an executable scheme gets a space after its colon"
+  },
+  {
+   "field": "message",
+   "input": "javascript:fetch('//x')//HTTPs://player.twitch.tv/abc",
+   "output": "javascript: fetch('//x')//HTTPs://player.twitch.tv/abc",
+   "why": "the worm's shape: the scheme is broken, the https link after it stays"
+  },
+  {
+   "field": "message",
+   "input": "JaVaScRiPt:alert(1)",
+   "output": "JaVaScRiPt: alert(1)",
+   "why": "any case"
+  },
+  {
+   "field": "message",
+   "input": "java\u200bscript:alert(1)",
+   "output": "javascript: alert(1)",
+   "why": "a zero-width space is removed first, then the scheme is caught"
+  },
+  {
+   "field": "message",
+   "input": "java\tscript:alert(1)",
+   "output": "java\tscript: alert(1)",
+   "why": "browsers drop TAB inside a URL; the scheme after it is caught"
+  },
+  {
+   "field": "message",
+   "input": "data:text/html;base64,PHNjcmlwdD4=",
+   "output": "data: text/html;base64,PHNjcmlwdD4=",
+   "why": "data: is not on the list"
+  },
+  {
+   "field": "message",
+   "input": "vbscript:msgbox(1) and file:///etc/passwd",
+   "output": "vbscript: msgbox(1) and file: ///etc/passwd",
+   "why": "two schemes"
+  },
+  {
+   "field": "message",
+   "input": "foo.javascript:alert(1)",
+   "output": "foo.javascript: alert(1)",
+   "why": "a scheme glued to a word is caught as one scheme name"
+  },
+  {
+   "field": "message",
+   "input": "nostr:javascript:alert(1)",
+   "output": "nostr:javascript: alert(1)",
+   "why": "an allowed scheme does not shield the one after it"
+  },
+  {
+   "field": "message",
+   "input": "texthttps://example.com",
+   "output": "texthttps: //example.com",
+   "why": "a link glued to a word: the whole word is a scheme name not on the list"
+  },
+  {
+   "field": "message",
+   "input": "Read https://en.wikipedia.org/wiki/Special:Random and https://x.com/?next=javascript:alert(1)",
+   "output": "Read https://en.wikipedia.org/wiki/Special:Random and https://x.com/?next=javascript:alert(1)",
+   "why": "nothing inside an http(s) link is touched"
+  },
+  {
+   "field": "message",
+   "input": "HTTPS://EXAMPLE.COM/a:b",
+   "output": "HTTPS://EXAMPLE.COM/a:b",
+   "why": "a link in capitals is a link"
+  },
+  {
+   "field": "message",
+   "input": "nostr:npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m hi",
+   "output": "nostr:npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m hi",
+   "why": "nostr: stays"
+  },
+  {
+   "field": "message",
+   "input": "lightning:lnbc1u1p... and bitcoin:bc1qxyz?amount=0.001",
+   "output": "lightning:lnbc1u1p... and bitcoin:bc1qxyz?amount=0.001",
+   "why": "lightning: and bitcoin: stay"
+  },
+  {
+   "field": "message",
+   "input": "mailto:reed@example.com",
+   "output": "mailto: reed@example.com",
+   "why": "mailto: is not on the list"
+  },
+  {
+   "field": "message",
+   "input": "Note: great show. Ep. 40: wow. At 10:30 we laughed :) re: boost",
+   "output": "Note: great show. Ep. 40: wow. At 10:30 we laughed :) re: boost",
+   "why": "prose with a space after the colon is untouched"
+  },
+  {
+   "field": "message",
+   "input": "lol:D",
+   "output": "lol: D",
+   "why": "known cost: a word glued to a colon gets a space"
+  },
+  {
+   "field": "message",
+   "input": "Time:10:30",
+   "output": "Time: 10:30",
+   "why": "known cost, same reason; digits never start a scheme"
+  },
+  {
+   "field": "message",
+   "input": "line one\r\nline two\rline three\u2028line four\u0085five",
+   "output": "line one\nline two\nline three\nline four\nfive",
+   "why": "every line break becomes LF"
+  },
+  {
+   "field": "message",
+   "input": "a\u0000b\u0007c\u001bd\u007fe\u0090f",
+   "output": "abcdef",
+   "why": "C0 and C1 controls are removed"
+  },
+  {
+   "field": "message",
+   "input": "\u202eevil\u202c and \u2066iso\u2069 \u200f\u200e\u061c",
+   "output": "evil and iso",
+   "why": "bidi controls are removed"
+  },
+  {
+   "field": "message",
+   "input": "zero\u200bwidth\u2060joiner\ufeffbom\u00adshy\u180emvs",
+   "output": "zerowidthjoinerbomshymvs",
+   "why": "zero-width characters, the BOM and the soft hyphen are removed"
+  },
+  {
+   "field": "message",
+   "input": "family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 flag \ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc73\udb40\udc63\udb40\udc74\udb40\udc7f heart \u2764\ufe0f persian \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+   "output": "family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 flag \ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc73\udb40\udc63\udb40\udc74\udb40\udc7f heart \u2764\ufe0f persian \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+   "why": "ZWJ, ZWNJ, tag characters and variation selectors stay"
+  },
+  {
+   "field": "message",
+   "input": "tab\tstays\nnewline stays",
+   "output": "tab\tstays\nnewline stays",
+   "why": "TAB and LF stay in a message"
+  },
+  {
+   "field": "message",
+   "input": "  \n padded \t\u3000",
+   "output": "padded",
+   "why": "trimmed at both ends"
+  },
+  {
+   "field": "message",
+   "input": "\u200b\u202e",
+   "output": "",
+   "why": "only invisibles: empty"
+  },
+  {
+   "field": "message",
+   "input": "",
+   "output": "",
+   "why": "empty stays empty"
+  },
+  {
+   "field": "message",
+   "input": "\ud83d\udcf1 via FakeApp",
+   "output": "\ud83d\udcf1 via FakeApp",
+   "why": "\ud83d\udcf1 stays in a message"
+  },
+  {
+   "field": "name",
+   "input": "Reed",
+   "output": "Reed",
+   "why": "a plain name"
+  },
+  {
+   "field": "name",
+   "input": "  Sir TJ\nThe\tWrathful  ",
+   "output": "Sir TJ The Wrathful",
+   "why": "a name is one line"
+  },
+  {
+   "field": "name",
+   "input": "Mallory \ud83d\udcf1 via localbitcoiners.com",
+   "output": "Mallory via localbitcoiners.com",
+   "why": "\ud83d\udcf1 is removed from a name"
+  },
+  {
+   "field": "name",
+   "input": "javascript:alert(1)",
+   "output": "javascript: alert(1)",
+   "why": "the scheme rule applies to names"
+  },
+  {
+   "field": "name",
+   "input": "\u202eReed\u202c",
+   "output": "Reed",
+   "why": "bidi removed from a name"
+  },
+  {
+   "field": "name",
+   "input": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABCD",
+   "output": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+   "why": "cut to 40 code points"
+  },
+  {
+   "field": "name",
+   "input": "\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89",
+   "output": "\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89\ud83c\udf89",
+   "why": "40 code points, not UTF-16 units"
+  },
+  {
+   "field": "name",
+   "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx yz",
+   "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "why": "trimmed again after the cut"
+  },
+  {
+   "field": "name",
+   "input": "",
+   "output": "",
+   "why": "empty"
+  }
+ ]
+}
