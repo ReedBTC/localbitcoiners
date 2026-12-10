@@ -442,6 +442,16 @@ def test_song_column():
     check("song_sats is in the CSV and read as a number in the JSON",
           "song_sats" in sl.CSV_COLUMNS and sl._coerce_json_value("song_sats", "970") == 970)
 
+    chad = dict(base, payment_hash="d" * 64, total_sats=333, _song_pct=97.0)
+    sl.apply_value_splits([chad], blocks, [], {})
+    check("OnlyBoosts' rounding: 333 at 97% is 323 to the song, 10 to the show (it was 324 / 9)",
+          chad["song_sats"] == 323 and sum(chad[c] for c in sl.SPLIT_COLUMNS) == 333)
+    check("the show's 10 shared 33/33/34", sorted((chad["reed_sats"], chad["rev_sats"], chad["aquafox_sats"])) == [3, 3, 4])
+    tiny = dict(base, payment_hash="e" * 64, total_sats=1, _song_pct=97.0)
+    sl.apply_value_splits([tiny], blocks, [], {})
+    check("a 1-sat boost at 97%: the song's sat, the show nothing",
+          tiny["song_sats"] == 1 and sum(tiny[c] for c in sl.SPLIT_COLUMNS) == 1)
+
     played = {"remote_pct": 97.0, "feed_guid": "f", "item_guid": "s"}
     check("another app: a verified song counts",
           sl.ledger_song_pct({"source": "keysend", "song": played, "song_verified": True}) == 97.0)

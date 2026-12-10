@@ -185,9 +185,12 @@ DONOR_FIELDS = ("donor_note_id", "donor_match", "donor_event")
 # A boost made during a song (songs.py): the song the note names, for the
 # card's "During <title> by <artist>" line (LB-web, 2026-12-09). The guids
 # and the title come from the bot at publish (songs.song_meta) or the build's
-# backfill (song_from_ledger); `song_sats` / `show_sats` only from the ledger
-# (fill_song_sats), and only when it booked the song's share: a song named
-# for readers alone carries neither, and the card prints no division.
+# backfill (song_from_ledger). `song_sats` / `show_sats` are written by the
+# bot when it posts (songs.song_split, OnlyBoosts' rounding) and reconciled
+# with the ledger, which books by the same rule (fill_song_sats, on bot runs
+# and the daily build, so a hand correction reaches the card); both only when
+# a song share is booked: a song named for readers alone carries neither, and
+# the card prints no division.
 SONG_FIELDS = ("song_item_guid", "song_feed_guid", "song_title", "song_artist")
 SONG_SPLIT_FIELDS = ("song_sats", "show_sats")
 
@@ -313,6 +316,9 @@ def build_record(event, info=None, standalone_id=None, donor=None, song=None):
         set_donor_note(rec, **{k: donor.get(k) for k in DONOR_FIELDS})
     for k in SONG_FIELDS:
         if (song or {}).get(k):
+            rec[k] = song[k]
+    if (song or {}).get("song_item_guid") and all(isinstance(song.get(k), int) for k in SONG_SPLIT_FIELDS):
+        for k in SONG_SPLIT_FIELDS:
             rec[k] = song[k]
     return rec
 

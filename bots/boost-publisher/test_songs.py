@@ -369,5 +369,37 @@ ledger["ab" * 32]["split_source"] = "rss(episode_040)+song(50)"
 check("a percentage no split of the episode has names nothing",
       bbw.backfill_song_fields({"k": {"payment_hash": "ab" * 32}}, ledger, c) == 0)
 
+print("\nthe split on the wall card, written when the note posts")
+check("OnlyBoosts' rounding: 333 at 97% is 323 / 10", songs.split_song_sats(333, 97) == (323, 10))
+check("100 at 97% is 97 / 3", songs.split_song_sats(100, 97) == (97, 3))
+check("OnlyBoosts' own cases", songs.split_song_sats(1000, 90) == (900, 100)
+      and songs.split_song_sats(333, 99) == (330, 3) and songs.split_song_sats(5, 50) == (3, 2))
+check("the two always add up", all(sum(songs.split_song_sats(t, p)) == t
+                                   for t in (0, 1, 7, 333, 2222, 42000) for p in (0, 1, 33.3, 50, 97, 100)))
+played = {"remote_pct": 97.0, "feed_guid": SONG_FEED, "item_guid": SONG_ITEM}
+check("a verified song: the split", songs.song_split({"source": "keysend", "song": played,
+      "song_verified": True, "total_sats": 333}) == {"song_sats": 323, "show_sats": 10})
+check("a song named for readers only: no split", songs.song_split({"source": "keysend", "song": played,
+      "song_verified": False, "total_sats": 333}) == {})
+web = {"source": "website", "site_song_intent": {"pct": 97.0}, "played": played, "total_sats": 100}
+check("a website song boost whose receipt names the song: the split",
+      songs.song_split(dict(web, site_receipts=True, song_verified=True)) == {"song_sats": 97, "show_sats": 3})
+check("one whose receipt names no song: none", songs.song_split(dict(web, site_receipts=True)) == {})
+meta = {"song_item_guid": SONG_ITEM, "song_feed_guid": SONG_FEED, "song_title": "Bitcoin Money"}
+rec = boost_wall.build_record({"id": "e" * 64}, {"payment_hash": "f" * 64, "total_sats": 333},
+                              song=dict(meta, song_sats=323, show_sats=10))
+check("the record carries the split beside the song", rec.get("song_sats") == 323 and rec.get("show_sats") == 10)
+rec = boost_wall.build_record({"id": "e" * 64}, {"payment_hash": "f" * 64, "total_sats": 333}, song=meta)
+check("no split given, none on the record", "song_sats" not in rec and "show_sats" not in rec)
+real_meta = songs.song_meta
+songs.song_meta = lambda song, cache=None: meta if song else {}
+check("the bot's song_fields: the song and its split together",
+      bot.song_fields({"source": "keysend", "song": played, "song_verified": True, "total_sats": 333}, {})
+      == dict(meta, song_sats=323, show_sats=10))
+check("…and nothing for a boost that names no song", bot.song_fields({"source": "keysend", "total_sats": 333}, {}) == {})
+songs.song_meta = real_meta
+check("the ledger and the wall read one decision", "return songs.booked_song_pct(info)" in
+      (Path(__file__).resolve().parent.parent / "sats-log" / "local_bitcoiners_satslog.py").read_text())
+
 print("\nall ok" if not FAILURES else f"\n{len(FAILURES)} FAILED")
 sys.exit(1 if FAILURES else 0)

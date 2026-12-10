@@ -448,6 +448,14 @@ def song_verdict(decision, why, info):
     return decision, why
 
 
+def song_fields(info, cache):
+    """The wall record's song fields: the song the note names (song_meta) and,
+    when a song share is booked, the split (song_split). Nothing for a boost
+    that names no song."""
+    meta = songs.song_meta(info.get("song"), cache)
+    return dict(meta, **songs.song_split(info)) if meta else {}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--live", action="store_true",
@@ -719,7 +727,7 @@ def main():
                 save_published(pe_file, published_events)
                 boost_wall.upsert(wall, boost_wall.build_record(
                     event, info=info, standalone_id=info["share_note_id"],
-                    song=songs.song_meta(info.get("song"), cache)))
+                    song=song_fields(info, cache)))
                 wall_dirty = True
             done(SITE, why, note_id=info["share_note_id"])
             if sess:
@@ -772,7 +780,7 @@ def main():
         save_json(PENDING_FILE, pending)
         boost_wall.upsert(wall, boost_wall.build_record(
             event, info=info, standalone_id=event["id"], donor=donor or None,
-            song=songs.song_meta(info.get("song"), cache)))
+            song=song_fields(info, cache)))
         wall_dirty = True
         done(decision, why, note_id=event["id"], nip73=decision == TAGGED,
              donor_note_id=donor.get("donor_note_id"), donor_match=donor.get("donor_match"))

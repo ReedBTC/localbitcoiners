@@ -181,6 +181,59 @@ def _song_text(text):
     return sanitize_untrusted(text, single_line=True, limit=TITLE_CHARS)
 
 
+def booked_song_pct(info):
+    """The song's percentage of this boost booked for the song, or None:
+    the ledger's song_sats and the wall card's split both follow it.
+
+    Another app's boost: the song songs.place named AND verified (our leg was
+    the show's in-song share of a stated total). An unverified song (no total,
+    or a leg that fits neither share) books as the show's, as before: its
+    total_sats is itself a reconstruction from our leg.
+
+    A website boost: the booster picked the song (the per-leg 30078) and the
+    receipt names it, or no receipt ever came (the pick is the best reading;
+    the site refuses the song option before paying when the wallet cannot
+    keysend). A receipt that names no song means the song's leg failed: the
+    show's split of what landed."""
+    song = info.get("song")
+    if info.get("source") == "website":
+        pick = info.get("site_song_intent")
+        if not pick or not info.get("played"):
+            return None
+        if info.get("site_receipts") and not info.get("song_verified"):
+            return None
+        return info["played"]["remote_pct"]
+    if song and info.get("song_verified"):
+        return song["remote_pct"]
+    return None
+
+
+def split_song_sats(total, pct):
+    """(song, show) sats of a `total` boost with `pct` to the song: the song's
+    exact share rounded half up, the show the rest. OnlyBoosts' split_sats
+    (bots/global-boost-scan/split_credit.py), restated so the card, the
+    ledger and OnlyBoosts print the same figures (333 at 97% is 323 / 10)."""
+    total = int(total or 0)
+    exact = total * float(pct) / 100.0
+    song = int(exact)
+    if exact - song >= 0.5:
+        song += 1
+    song = max(0, min(song, total))
+    return song, total - song
+
+
+def song_split(info):
+    """The wall record's `song_sats` / `show_sats` for a boost, written when the
+    bot posts its note: present only when a song share is booked
+    (booked_song_pct) and the song's share is at least a sat."""
+    pct = booked_song_pct(info)
+    total = int(info.get("total_sats") or 0)
+    if pct is None or total <= 0:
+        return {}
+    song, show = split_song_sats(total, pct)
+    return {"song_sats": song, "show_sats": show} if song > 0 else {}
+
+
 def song_line(info, config=None, cache=None, pi_get=_pi_get):
     """'🎵 <title>' for the song `info` names, '🎵 <title> - <artist>' from
     Podcast Index when the remoteItem carries no title, or None."""

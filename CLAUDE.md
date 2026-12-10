@@ -900,8 +900,8 @@ the rules below. Things that fail silently if missed:
   write: `song_item_guid` (required; the title links to the song's
   OnlyBoosts page), `song_feed_guid`, `song_title` (the title alone, never
   "title - artist"), `song_artist`, and `song_sats` + `show_sats`, the
-  ledger's booking of the boost (they sum to its total_sats; LB-back's
-  `wall-song-fields`, filled within about 10 minutes of a boost), present
+  ledger's booking of the boost (they sum to its total_sats; written by the
+  bots when the note posts, OnlyBoosts' rounding, since 2026-12-10), present
   together and only when a song share was booked. Without them the line
   names the song and prints no division. Print both as given: never derive
   the show's figure from the record's `sats`, which a ledger override can
@@ -1217,9 +1217,12 @@ track for 3:31). OnlyBoosts' contract (OB-back, 2026-12-09), in
   every song-time claim reads as an INDEX GAP plus an UNCOVERED.
 - **The ledger books the song's share in `song_sats`** (sats-log, Reed
   2026-12-09: tracked, not shown on the site). The six split columns sum to
-  `total_sats`: `song_sats` is remotePercentage of it and the five house
-  columns share the rest in the show's proportions (`split_source` ends
-  `+song(97)`). `ledger_song_pct` decides: another app's song only when
+  `total_sats`: `song_sats` is remotePercentage of it rounded half up
+  (`songs.split_song_sats`, OnlyBoosts' `split_sats`: 333 at 97% is 323 and
+  10, as OnlyBoosts credits it; it was 324 and 9 before 2026-12-10) and the
+  five house columns share the rest in the show's proportions
+  (`split_source` ends `+song(97)`). `songs.booked_song_pct` decides, for
+  the ledger and the wall card alike: another app's song only when
   verified; a website boost when the booster picked the song and the
   receipt names it or never came (held an hour for it,
   `SONG_RECEIPT_HOLD_SEC`). A row written before the column has it blank,
@@ -1233,10 +1236,13 @@ track for 3:31). OnlyBoosts' contract (OB-back, 2026-12-09), in
   (`songs.song_meta`: the remoteItem's title, else the song feed item's;
   the item's itunes:author else the channel's), written by the bot when the
   note names a song, and by the build's `backfill_song_fields` from a ledger
-  row whose `split_source` ends `+song(P)`. `song_sats` and `show_sats`
-  come from the ledger only (`fill_song_sats`, every bot run and every
-  build), sum to its `total_sats`, and are absent when it booked no song
-  share (a song named for readers only).
+  row whose `split_source` ends `+song(P)`. `song_sats` and `show_sats` are
+  written by the bot when it posts the note (`songs.song_split`, the same
+  rounding and the same decision as the ledger, Reed 2026-12-10: "the card
+  is complete the moment the note goes out"), then reconciled with the
+  ledger (`fill_song_sats`, bot runs and the daily build), so a hand
+  correction reaches the card. They sum to `total_sats` and are absent when
+  no song share is booked (a song named for readers only).
 - **A covered boost made during a song goes in `state_songs.json`** beside
   the bot (gitignored), keyed by the covering note's id, in OnlyBoosts' shape
   (`song_record`): Fountain's note names the episode alone, and their
