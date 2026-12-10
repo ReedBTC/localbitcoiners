@@ -334,6 +334,10 @@ const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;
 const RSS_CACHE = `${VERSION}-rss`;
+// Every cache this version owns. Activation deletes every other one by EXACT
+// name (the Coordinator's review, 2026-12-09): a prefix test kept any cache
+// whose name merely began with this VERSION ('lb-v12' keeps 'lb-v127-…').
+const CURRENT_CACHES = new Set([STATIC_CACHE, HTML_CACHE, WIDGET_CACHE, RSS_CACHE]);
 
 // What we precache on SW install. Widget bundle deliberately excluded —
 // it's only needed when a user clicks Boost, not on every visit. Lazy
@@ -406,7 +410,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => !k.startsWith(VERSION))
+          .filter((k) => !CURRENT_CACHES.has(k))
           .map((k) => caches.delete(k))
       )
     ).then(() => self.clients.claim())
