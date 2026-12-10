@@ -137,9 +137,14 @@ fixes. Things that fail silently if missed:
   one line of 200 code points under the rule, and the 🎙️ title one line
   cut at 199 code points and "…" past 200, as the bots cut them.
 - **`window.LBLogin` never hands out the signer** (any script on the origin
-  can reach it). No `getNDK`; `getUser()` and `onChange` give a frozen
-  `{ pubkey, npub, profile }` copy (`publicUser`), because the NDKUser's
-  `.ndk.signer` holds the nsec or the NIP-46 client secret. Pages use
+  can reach it). `getNDK` only throws "This page is out of date. Reload it"
+  (kept one release for a page script cached from before; delete it after);
+  `getUser()` and `onChange` give a frozen `{ pubkey, npub, profile }` copy
+  (`publicUser`, through `pageListeners`), because the NDKUser's
+  `.ndk.signer` holds the nsec or the NIP-46 client secret. The widget's own
+  components (`useSharedUser`, through `listeners`) keep the NDKUser: they
+  read stub flags off it, and handing them the copy made a restoring
+  session look signed in (the Coordinator's predeploy check). Pages use
   `fetchOwnEvents(kinds)` (the like and repost bars) and
   `encryptFor(hex, text, 'nip44' | 'nip04')` (the merch seal, the legacy
   DM); their `getNDK` calls remain only as the fallback for a cached older

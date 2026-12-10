@@ -79,5 +79,13 @@ ok('the episode title is one line, cut at 199 code points and an ellipsis past 2
   assert.equal(Array.from(cut).length, 200); assert.ok(cut.endsWith('…'))
   assert.equal(line(note('🎉'.repeat(200))).slice('🎙️ '.length), '🎉'.repeat(200))
 })
+ok('a word ending in a colon at the cut is defused against the ellipsis, so the oracle signs it', () => {
+  // The Coordinator's predeploy reproduction, 2026-12-10.
+  const title = 'x'.repeat(192) + ' Guest: Alice and Bob'
+  const t = buildShowSiteNoteTemplate({ paidSats: 1, message: 'hi', senderName: 'x', episode: { number: 1, title }, pageUrl: 'https://localbitcoiners.com' })
+  const l = t.content.split('\n').find((x) => x.startsWith('🎙️ '))
+  assert.ok(l.endsWith('Guest: …'), l.slice(-20))
+  assert.equal(sanitizeUntrusted(t.content), t.content)
+})
 
 console.log(`\n${passed} passed${process.exitCode ? ', with failures' : ''}`)

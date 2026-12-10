@@ -57,7 +57,8 @@ import './lib/navigationGuard.js'
 // the ~1-2s lag the user used to see. Caching the profile fields lets
 // us render the avatar instantly while the real restore runs async.
 
-const listeners = new Set()
+const listeners = new Set()        // the widget's own components (useSharedUser): the NDKUser
+const pageListeners = new Set()    // window.LBLogin.onChange: the publicUser copy only
 
 // ⚠️ WHAT THE PAGES GET OF THE MEMBER, AND WHAT THEY MAY HAVE SIGNED (the
 // Coordinator's review after the Primal worm, 2026-12-09). `window.LBLogin`
@@ -132,8 +133,15 @@ function setUser(u) {
   // The WebLN at-rest flag is per-pubkey, so the wallet facade needs to
   // know who's signed in before it can report a remembered extension.
   wallet.setUserContext(currentUser || null)
-  const shared = publicUser(currentUser)
   for (const fn of listeners) {
+    try { fn(currentUser) } catch {}
+  }
+  // Pages get the plain copy, never the NDKUser (see publicUser). The
+  // widget's own components above keep the real user: they read stub flags
+  // and the NDK handle off it (the Coordinator's predeploy check, 2026-12-10,
+  // caught the copy reaching them too).
+  const shared = publicUser(currentUser)
+  for (const fn of pageListeners) {
     try { fn(shared) } catch {}
   }
   // Refresh the cached profile snapshot whenever a real user lands —
@@ -852,9 +860,14 @@ const api = {
 
   /** Subscribe to login/logout. Returns an unsubscribe fn. */
   onChange(fn) {
-    listeners.add(fn)
-    return () => listeners.delete(fn)
+    pageListeners.add(fn)
+    return () => pageListeners.delete(fn)
   },
+
+  /** Removed: it handed pages the NDK instance, which holds the key (the
+   *  Coordinator's review, 2026-12-09). It survives one release as a clear
+   *  error for a page script cached from before, which still calls it. */
+  getNDK() { throw new Error('This page is out of date. Reload it and try again.') },
 
   /** The member's own events of the given kinds (a like or repost bar
    *  marks what they already did), as plain events. Reads only, and only

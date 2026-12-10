@@ -329,7 +329,7 @@
 // whole, a number under a password's label is a password, quoted brackets.
 // lb-v124 (2026-12-06): a phrase numbered one word per line, and a next-line
 // value that only looks like a label.
-const VERSION = 'lb-v127.4';
+const VERSION = 'lb-v127.5';
 const STATIC_CACHE = `${VERSION}-static`;
 const HTML_CACHE = `${VERSION}-html`;
 const WIDGET_CACHE = `${VERSION}-widgets`;

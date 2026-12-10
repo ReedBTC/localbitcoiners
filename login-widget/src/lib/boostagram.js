@@ -966,10 +966,14 @@ export function buildShowSiteNoteTemplate({
   // untrusted-text rule (untrustedText.js), exactly as the bots' standalone
   // does: the two notes must read alike, and /api/sign-boost signs content
   // only when the rule leaves it unchanged.
-  // Cut in code points, as the bots cut it (199 and an ellipsis past 200).
+  // Cut in code points, as the bots cut it (199 and an ellipsis past 200),
+  // and the rule run again over the cut: "Guest:" left against the ellipsis
+  // is a scheme the oracle would refuse (the Coordinator's predeploy check,
+  // 2026-12-10), so it becomes "Guest: …", as the bots' second pass over the
+  // finished line makes it.
   const titleCps = Array.from(sanitizeUntrusted(episode?.title, { singleLine: true }))
   const title = titleCps.length > MAX_TITLE_LEN
-    ? titleCps.slice(0, MAX_TITLE_LEN - 1).join('') + '…'
+    ? sanitizeUntrusted(titleCps.slice(0, MAX_TITLE_LEN - 1).join('') + '…', { singleLine: true })
     : titleCps.join('')
   const from = sanitizeShowSender(senderName) || 'A Local Bitcoiner'
   // The cut keeps a mention or a link (a picked GIF's, a voice clip's) whole

@@ -35,13 +35,22 @@ const setsOf = (src, name) => {
 const PAGE_KINDS = setsOf(index, 'PAGE_SIGN_KINDS')
 
 console.log('the global')
-ok('no getNDK on the API object', () => {
-  assert.ok(!/^\s*(async\s+)?getNDK\s*\(/m.test(api))
+ok('getNDK on the API object only throws (one release, for a cached page script)', () => {
+  const defs = [...api.matchAll(/^\s*(?:async\s+)?getNDK\s*\(\)\s*\{(.*)$/gm)]
+  assert.equal(defs.length, 1)
+  assert.match(defs[0][1], /^\s*throw new Error\('This page is out of date\. Reload it and try again\.'\) \},?$/)
 })
-ok('getUser and the onChange listeners get publicUser, a frozen plain copy', () => {
+ok('getUser and the page listeners get publicUser, a frozen plain copy', () => {
   assert.match(api, /getUser\(\) \{ return publicUser\(currentUser\) \|\| null \}/)
-  assert.match(index, /const shared = publicUser\(currentUser\)\s*\n\s*for \(const fn of listeners\) \{\s*\n\s*try \{ fn\(shared\) \}/)
+  assert.match(index, /const shared = publicUser\(currentUser\)\s*\n\s*for \(const fn of pageListeners\) \{\s*\n\s*try \{ fn\(shared\) \}/)
+  assert.match(api, /onChange\(fn\) \{\s*\n\s*pageListeners\.add\(fn\)/)
   assert.match(index, /return Object\.freeze\(\{ pubkey: u\.pubkey, npub: u\.npub, profile: Object\.freeze\(profile\) \}\)/)
+})
+ok('the widget\'s own components keep the real user (useSharedUser)', () => {
+  assert.match(index, /for \(const fn of listeners\) \{\s*\n\s*try \{ fn\(currentUser\) \}/)
+  const hook = index.slice(index.indexOf('function useSharedUser()'))
+  assert.match(hook.slice(0, 300), /listeners\.add\(fn\)/)
+  assert.ok(!/pageListeners/.test(hook.slice(0, 300)))
 })
 ok('signEvent refuses a kind outside PAGE_SIGN_KINDS first', () => {
   const body = api.slice(api.indexOf('async signEvent(template) {'))
