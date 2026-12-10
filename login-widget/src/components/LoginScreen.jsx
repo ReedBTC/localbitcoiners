@@ -75,7 +75,20 @@ const PENDING_NIP46_MAX_AGE_MS = 10 * 60 * 1000
 // where a connect appears to hang. Naming both scopes up front lets
 // the signer approve them on one screen. A signer that ignores `perms`
 // is left exactly where it was, so this cannot regress the handshake.
-const NC_PERMS = ['get_public_key', 'sign_event']
+//
+// ⚠️ SIGNING IS ASKED PER KIND, NEVER WHOLESALE (the Coordinator's review
+// after the Primal worm, 2026-12-09). A script on the origin can recover a
+// NIP-46 session's client secret (its at-rest copy unwraps on the origin), so
+// whatever the bunker granted is what such a script could sign. These are the
+// kinds the site signs with the member's key: a note (1: replies, the
+// booster's own note, a bug report, an event announcement), a legacy DM (4),
+// a repost (6) or generic repost (16), a like (7), a gift-wrap seal (13), a
+// zap request (9734), a Blossom upload (24242), a boost receipt (30078) and a
+// calendar event (31922, 31923). Never a profile, a follow list or a relay
+// list. A kind added to the site without being added here is not refused:
+// the signer asks the member about it when it first comes up.
+const NC_SIGN_KINDS = [1, 4, 6, 7, 13, 16, 9734, 24242, 30078, 31922, 31923]
+const NC_PERMS = ['get_public_key', ...NC_SIGN_KINDS.map((k) => `sign_event:${k}`)]
 
 export const NC_RELAYS = [
   'wss://relay.primal.net',

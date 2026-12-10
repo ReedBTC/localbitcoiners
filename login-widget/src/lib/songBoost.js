@@ -19,6 +19,8 @@
  * the episode pair, with no `k`, never a third item (`songNoteTags`).
  */
 
+import { sanitizeUntrusted } from './untrustedText.js'
+
 export const SONG_LINE_PREFIX = '🎵 '
 
 /** The legs of a song boost that pay the song carry this group. It marks them
@@ -90,9 +92,18 @@ export function songNoteTags(song) {
   return [['i', `podcast:guid:${song.feedGuid}`], ['i', `podcast:item:guid:${song.itemGuid}`]]
 }
 
+// The song's text as both notes and the receipt carry it: the untrusted-text
+// rule on one line of 200 code points, the bots' songs.song_line exactly
+// (LB-back, 2026-12-10), so the two notes match and a forged receipt puts
+// nothing new on the bots' standalone. The text comes from a song's own feed
+// or Podcast Index, which the show does not control.
+function songText(song) {
+  return typeof song?.line === 'string' ? sanitizeUntrusted(song.line, { singleLine: true, limit: 200 }) : ''
+}
+
 /** The 🎵 line, or '' when the song has no line. */
 export function songLine(song) {
-  const text = typeof song?.line === 'string' ? song.line.trim() : ''
+  const text = songText(song)
   return text ? `${SONG_LINE_PREFIX}${text}` : ''
 }
 
@@ -109,7 +120,7 @@ export function songLegTags(song) {
 /** The boost_receipt's outcome tags, for a boost whose song leg landed. */
 export function songReceiptTags(song) {
   const tags = songLegTags(song)
-  if (tags.length && songLine(song)) tags.push(['remote_title', song.line.trim()])
+  if (tags.length && songText(song)) tags.push(['remote_title', songText(song)])
   return tags
 }
 

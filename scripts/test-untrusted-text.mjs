@@ -60,4 +60,24 @@ ok('no lookbehind in the widget\'s copy', () => {
   assert.ok(!/\(\?<[!=]/.test(code))
 })
 
+console.log('where the site applies it beyond the message and the name')
+const { songLine, songReceiptTags } = await import('../login-widget/src/lib/songBoost.js')
+const { buildShowSiteNoteTemplate } = await import('../login-widget/src/lib/boostagram.js')
+const SONG = { feedGuid: 'f', itemGuid: 'i', pct: 97 }
+ok('the song text is one line of 200 code points, in the 🎵 line and remote_title alike (songs.song_line)', () => {
+  const song = { ...SONG, line: 'javascript:x\nBitcoin\u202e Money' }
+  assert.equal(songLine(song), '🎵 javascript: x Bitcoin Money')
+  assert.deepEqual(songReceiptTags(song).find((t) => t[0] === 'remote_title'), ['remote_title', 'javascript: x Bitcoin Money'])
+  const long = songLine({ ...SONG, line: '🎉'.repeat(250) })
+  assert.equal(Array.from(long).length, 2 + 200)
+})
+ok('the episode title is one line, cut at 199 code points and an ellipsis past 200', () => {
+  const note = (title) => buildShowSiteNoteTemplate({ paidSats: 1, message: 'hi', senderName: 'x', episode: { number: 1, title }, pageUrl: 'https://localbitcoiners.com' }).content
+  const line = (c) => c.split('\n').find((l) => l.startsWith('🎙️ '))
+  assert.equal(line(note('A\nB vbscript:x')), '🎙️ A B vbscript: x')
+  const cut = line(note('🎉'.repeat(201))).slice('🎙️ '.length)
+  assert.equal(Array.from(cut).length, 200); assert.ok(cut.endsWith('…'))
+  assert.equal(line(note('🎉'.repeat(200))).slice('🎙️ '.length), '🎉'.repeat(200))
+})
+
 console.log(`\n${passed} passed${process.exitCode ? ', with failures' : ''}`)

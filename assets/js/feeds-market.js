@@ -799,7 +799,14 @@ async function sendLegacyDM(sellerHex, text) {
     if (typeof window !== 'undefined' && window.nostr?.nip04?.encrypt) {
       return await window.nostr.nip04.encrypt(sellerHex, plaintext)
     }
-    const ndk = window.LBLogin?.getNDK?.()
+    // The widget's narrow encryptFor (it no longer hands pages its NDK
+    // instance, which holds the key; the Coordinator's review, 2026-12-09);
+    // getNDK only for a cached widget from before that change. Restated
+    // rather than imported from merch.js: a new export on a cached module is
+    // a link-time error for its importers.
+    const api = window.LBLogin
+    if (api?.encryptFor) return await api.encryptFor(sellerHex, plaintext, 'nip04')
+    const ndk = api?.getNDK?.()
     if (ndk?.signer?.encrypt) return await ndk.signer.encrypt(ndk.getUser({ pubkey: sellerHex }), plaintext, 'nip04')
     throw new Error('No NIP-04 encryption available')
   }
