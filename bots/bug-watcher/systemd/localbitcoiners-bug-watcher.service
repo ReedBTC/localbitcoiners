@@ -1,5 +1,5 @@
 [Unit]
-Description=localbitcoiners — poll relay.mynostr.app for new bug reports and create GitHub issues
+Description=localbitcoiners — poll the bug relays for new bug reports and create GitHub issues
 Documentation=file://%h/localbitcoiners/bots/bug-watcher/README.md
 After=network-online.target
 Wants=network-online.target

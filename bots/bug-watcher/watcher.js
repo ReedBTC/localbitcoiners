@@ -6,7 +6,7 @@
  * by Plebeian Market's bug-report tooling. https://plebeian.market —
  * thanks to that team for the pattern.
  *
- * Polls a Nostr relay for kind 1 events tagged with a configured topic
+ * Polls Nostr relays for kind 1 events tagged with a configured topic
  * tag, and creates one GitHub issue per new event via the `gh` CLI.
  * Designed to be invoked on a 10-minute systemd timer; first run seeds
  * the seen-ids store with everything that exists at install time so we
@@ -14,7 +14,7 @@
  *
  * Reusable for other sites: every site-specific value sits in CONFIG
  * below. To run this for a second site, copy this folder to its repo
- * and change `tag`, `repo`, and (if relevant) `relay`.
+ * and change `tag`, `repo`, and (if relevant) `relays`.
  *
  * State (seen-ids set, log) lives in ./state/, gitignored. Logs go to
  * stdout/stderr too so journalctl picks them up under the systemd unit.
@@ -27,9 +27,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { nip19, verifyEvent } from 'nostr-tools'
 
 const CONFIG = {
-  // Shared bug relay (same one mynostr uses); LB reports are isolated by
-  // the `tag` below, which the relay's strfry write-policy must whitelist.
-  relay:  'wss://relay.mynostr.app',
+  // Shared bug relays; LB reports are isolated by the `tag` below, which
+  // each relay's strfry write-policy must whitelist. relay.onlyboosts.social
+  // took over the relay half of relay.mynostr.app on 2026-12-13 (OB-back) and
+  // holds the reports already filed; the site publishes to both, and a report
+  // on either is filed once.
+  relays: ['wss://relay.onlyboosts.social', 'wss://relay.mynostr.app'],
   tag:    'localbitcoiners-alpha',  // strict — events without this exact tag are ignored
   repo:   'ReedBTC/localbitcoiners',
   // No in-app Known Issues viewer on LB (yet), so just label + route.
@@ -81,14 +84,14 @@ function saveSeen(seen) {
 
 // ─── Relay query ──────────────────────────────────────────────────────────────
 
-function fetchTaggedEvents({ since, limit = 500 }) {
+function fetchTaggedEvents(relay, { since, limit = 500 }) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(CONFIG.relay)
+    const ws = new WebSocket(relay)
     const events = []
     const subId = 'watcher-' + Math.random().toString(36).slice(2, 10)
     const timer = setTimeout(() => {
       try { ws.close() } catch {}
-      reject(new Error(`Relay didn't EOSE within ${CONFIG.wsTimeoutMs / 1000}s`))
+      reject(new Error(`didn't EOSE within ${CONFIG.wsTimeoutMs / 1000}s`))
     }, CONFIG.wsTimeoutMs)
 
     ws.addEventListener('open', () => {
@@ -124,6 +127,40 @@ function fetchTaggedEvents({ since, limit = 500 }) {
       reject(new Error(`WS error: ${detail}`))
     })
   })
+}
+
+// Every relay is asked; one that fails is logged and the others still count,
+// and the run fails only when none answered.
+export async function fetchFromRelays(opts, relays = CONFIG.relays, fetchOne = fetchTaggedEvents) {
+  const settled = await Promise.allSettled(relays.map(r => fetchOne(r, opts)))
+  const answers = settled.map((res, i) => res.status === 'fulfilled'
+    ? { relay: relays[i], events: res.value }
+    : { relay: relays[i], error: res.reason })
+  for (const a of answers) {
+    if (a.error) console.warn(`[bug-watcher] ${a.relay}: ${a.error?.message || a.error}`)
+  }
+  if (answers.every(a => a.error)) throw new Error('no relay answered')
+  return fileableFrom(answers)
+}
+
+// The relays' answers as one list: each event verified BEFORE it is deduped by
+// id, so a forged copy on one relay (the same id over other content) can never
+// stand in for, or hide, the genuine event on another. `_relays` lists the
+// relays that served a genuine copy, for the issue's relay line.
+export function fileableFrom(answers) {
+  const byId = new Map()
+  for (const { relay, events } of answers) {
+    for (const ev of events || []) {
+      if (!ev?.id || !isFileable(ev)) continue
+      const known = byId.get(ev.id)
+      if (known) {
+        if (!known._relays.includes(relay)) known._relays.push(relay)
+      } else {
+        byId.set(ev.id, { ...ev, _relays: [relay] })
+      }
+    }
+  }
+  return [...byId.values()]
 }
 
 // ─── Per-event safety: confirm the tag really is on the event ─────────────────
@@ -232,7 +269,7 @@ function bodyForIssue(ev) {
       return nip19.neventEncode({
         id: ev.id,
         author: ev.pubkey,
-        relays: [CONFIG.relay],
+        relays: ev._relays || CONFIG.relays,
       })
     } catch { return ev.id }
   })()
@@ -245,7 +282,7 @@ function bodyForIssue(ev) {
     `**Reporter:** \`nostr:${npub}\``,
     `**Event:** \`nostr:${nevent}\``,
     `**Submitted:** ${submittedIso}`,
-    `**Relay:** ${CONFIG.relay}`,
+    `**Relay:** ${(ev._relays || CONFIG.relays).join(', ')}`,
   ].join('\n')
 }
 
@@ -304,7 +341,7 @@ async function main() {
   if (firstRun) {
     console.log(`[bug-watcher] First run — seeding seen-ids set with last ${CONFIG.seedLookbackDays}d of events (no issues will be created).`)
     const since = nowSec - CONFIG.seedLookbackDays * 86400
-    const events = await fetchTaggedEvents({ since })
+    const events = await fetchFromRelays({ since })
     let added = 0
     for (const ev of events) {
       if (!ev?.id) continue
@@ -323,7 +360,7 @@ async function main() {
   ensureLabels()
 
   const since = nowSec - CONFIG.pollLookbackHours * 3600
-  const events = await fetchTaggedEvents({ since })
+  const events = await fetchFromRelays({ since })
   // Oldest-first: when a batch arrives we want the earliest report to
   // get the lower issue number, so the GitHub list reads chronologically
   // instead of newest-on-top of older-bug-just-filed.
@@ -361,7 +398,8 @@ async function main() {
   console.log(`[bug-watcher] Done. created=${created} skipped=${skipped} total-seen=${seen.size}`)
 }
 
-// Run only when started as a program, so the tests can import isFileable.
+// Run only when started as a program, so the tests can import isFileable,
+// fileableFrom and fetchFromRelays.
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   main().catch(e => {
     console.error(`[bug-watcher] Fatal: ${e.message}`)
