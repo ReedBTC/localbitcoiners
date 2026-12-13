@@ -115,7 +115,18 @@ const BOOSTAGRAM_RELAYS = [
 // wider fanout is also what makes a donor's boost visible outside their own
 // follower graph. relay.fountain.fm carries kind 1 only, which is exactly
 // what a share note is.
+//
+// relay.onlyboosts.social (OnlyBoosts' own relay, 2026-12-13) goes first: it
+// keeps a kind 1 only when it is a podcast boost (a NIP-73 podcast `i` tag
+// plus t=boost, an `amount` tag or a quoted event; ReedBTC/onlyboosts
+// relay/policy/policy.py), which every boost note the site publishes is, and
+// OnlyBoosts reads it. A kind 1 that is not a boost (the calendar
+// announcement) passes `{ boost: false }` and skips it; the relay would only
+// refuse it. Never put it in BOOSTAGRAM_RELAYS: it takes kind 30078 only
+// under OnlyBoosts' own `d` names, so a receipt sent there is discarded.
+const BOOST_ONLY_RELAY = 'wss://relay.onlyboosts.social'
 const SHARE_NOTE_RELAYS = [
+  BOOST_ONLY_RELAY,
   'wss://relay.fountain.fm',
   'wss://nos.lol',
   'wss://relay.ditto.pub',
@@ -1172,10 +1183,14 @@ export async function signKindOneShareWithUser(template) {
  *
  * Resolving on first ack matters because the boost receipt waits on this
  * result: one fast relay should decide the outcome, not the slowest one.
+ *
+ * `boost: false` is for a kind 1 that is not a boost note: it leaves out
+ * the boost-only relay, which would refuse it.
  */
-export async function publishSignedKindOne(signedEvent) {
+export async function publishSignedKindOne(signedEvent, { boost = true } = {}) {
   if (!signedEvent?.id || !signedEvent?.sig) return { published: false }
-  const sides = [publishToOutbox(signedEvent), publishToShareRelays(signedEvent)]
+  const relays = boost ? SHARE_NOTE_RELAYS : SHARE_NOTE_RELAYS.filter(u => u !== BOOST_ONLY_RELAY)
+  const sides = [publishToOutbox(signedEvent), publishToShareRelays(signedEvent, relays)]
   const published = await new Promise((resolve) => {
     let pending = sides.length
     for (const p of sides) {
@@ -1201,8 +1216,8 @@ async function publishToOutbox(signedEvent) {
 
 // The boost-dense core set. Global indexers read here, so this is what
 // makes a boost note discoverable within seconds rather than within a day.
-async function publishToShareRelays(signedEvent) {
-  const acked = await publishSignedToRelays(signedEvent, SHARE_NOTE_RELAYS)
+async function publishToShareRelays(signedEvent, relays) {
+  const acked = await publishSignedToRelays(signedEvent, relays)
   return acked.length > 0
 }
 

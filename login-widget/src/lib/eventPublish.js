@@ -117,7 +117,10 @@ export async function publishCalendarEvent(form) {
   // that instant, which right after sign-in they often are not, and the
   // Events feed (snapshot bot and live fallback alike) reads from ours; see
   // publishSignedToRelays. Neither side's failure hides the other's acks.
-  const signed = event.toNostrEvent()
+  // ⚠️ Awaited: toNostrEvent is async, and a Promise has no id or sig, so
+  // publishSignedToRelays sent nothing to the site's relays from lb-v87 to
+  // lb-v128 (the outbox side still published).
+  const signed = await event.toNostrEvent()
   const [outbox, site] = await Promise.all([
     event.publish().then(set => Array.from(set).map(r => r.url).filter(Boolean)).catch(() => []),
     publishSignedToRelays(signed, CALENDAR_EVENT_RELAYS),
