@@ -31,7 +31,7 @@ import websocket
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import onlyboosts_coverage as cov  # noqa: E402
 from collector_common import verify_raw_event  # noqa: E402
-from nostr_utils import hex_to_npub  # noqa: E402
+from nostr_utils import hex_to_npub, ONLYBOOSTS_RELAY  # noqa: E402
 
 # A relay page. Asked for explicitly so "the relay returned exactly its
 # limit" is recognisable; a full page is followed by an older one.
@@ -43,6 +43,12 @@ MAX_PAGES = 12
 # not answer cannot rule a Fountain booster's note out.
 REQUIRED_RELAYS = ("wss://relay.fountain.fm",)
 MIN_ANSWERING_FRACTION = 0.5
+# Asked by every default sweep, and never counted by sweep_ok: a note found
+# there counts as any found note does, while the relay being down (one relay on
+# a one-core VPS, new on 2026-12-13) can never fail the sweep. OB-back's advice,
+# 2026-12-13; it mirrors the OnlyBoosts index, so it rarely holds a note the
+# other relays lack.
+EXTRA_RELAYS = (ONLYBOOSTS_RELAY,)
 
 OK = "ok"
 
@@ -122,7 +128,7 @@ def sweep(guid, since, until=None, relays=None, query=query_relay_health):
     maps each relay to "ok" or the reason its answer is not one."""
     if relays is None:
         from donor_notes import DONOR_RELAYS
-        relays = DONOR_RELAYS
+        relays = list(DONOR_RELAYS) + [r for r in EXTRA_RELAYS if r not in DONOR_RELAYS]
     relays = list(relays)
     want = f"podcast:guid:{guid}"
     with ThreadPoolExecutor(max_workers=max(1, len(relays))) as pool:
@@ -140,10 +146,13 @@ def sweep(guid, since, until=None, relays=None, query=query_relay_health):
     return events, health
 
 
-def sweep_ok(health, required=REQUIRED_RELAYS, min_fraction=MIN_ANSWERING_FRACTION):
+def sweep_ok(health, required=REQUIRED_RELAYS, min_fraction=MIN_ANSWERING_FRACTION,
+             extra=EXTRA_RELAYS):
     """(True, summary) when the sweep can rule a note OUT: every required
     relay answered and at least half the set did. A note that was FOUND counts
-    whatever the health; only absence needs this."""
+    whatever the health; only absence needs this. The `extra` relays are left
+    out of the count either way."""
+    health = {r: s for r, s in health.items() if r not in extra}
     if not health:
         return False, "no relays asked"
     answered = [r for r, s in health.items() if s == OK]

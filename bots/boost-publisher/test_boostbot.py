@@ -259,6 +259,18 @@ check("a signed event verifies and its id is a function of its content",
 check("a run without --live is a dry run, whatever DRY_RUN says",
       "dry = DRY_RUN or not args.live" in Path(bot.__file__).read_text())
 
+print("\nrelay.onlyboosts.social takes only a note with an i tag")
+outbox = lambda pk: ["wss://outbox.example", "wss://nos.lol"]
+tagged = {"pubkey": "ab" * 32, "tags": [["zap", "x"], ["i", "podcast:guid:x"], ["t", "boost"]]}
+relays = bot.publish_relays(tagged, outbox=outbox)
+check("a TAGGED note goes to relay.onlyboosts.social first, then the outbox and NOSTR_RELAYS",
+      relays[0] == bot.BOOST_RELAY and relays[1:3] == ["wss://outbox.example", "wss://nos.lol"]
+      and set(bot.NOSTR_RELAYS) <= set(relays) and len(relays) == len(set(relays)))
+check("a note without an i tag (PLAIN, COVERED) keeps broadcast_event's default",
+      bot.publish_relays({"pubkey": "ab" * 32, "tags": [["zap", "x"], ["t", "boost"]]}, outbox=outbox) is None)
+check("the live send asks publish_relays of the signed event (a resend asks the same relays)",
+      "broadcast_event(event, relays=publish_relays(event))" in Path(bot.__file__).read_text())
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} FAILED:")

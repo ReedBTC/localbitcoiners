@@ -64,7 +64,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 from nostr_utils import (
     load_config, build_zap_splits_for_boost, write_dry_run_event, follow_all,
     with_header_image, STANDALONE_BOOST_IMAGE, npub_to_hex, nsec_to_pubkey_hex,
-    sign_event, broadcast_event, NOSTR_RELAYS,
+    sign_event, broadcast_event, get_outbox_relays, NOSTR_RELAYS, ONLYBOOSTS_RELAY,
 )
 from collector_common import verify_raw_event
 import boost_formatter
@@ -409,7 +409,7 @@ def share_note_verdict(info, cache, age_sec, relays=None):
     """
     if (info.get("share_status") or "").strip().lower() != "published" or not info.get("share_note_id"):
         return None, None
-    ev = fetch_event(info["share_note_id"], relays or NOSTR_RELAYS, cache=cache)
+    ev = fetch_event(info["share_note_id"], relays or [ONLYBOOSTS_RELAY] + NOSTR_RELAYS, cache=cache)
     if not ev:
         if age_sec < SHARE_NOTE_HOLD_SEC:
             return HOLD, (f"the receipt names share note {info['share_note_id'][:12]}... and no relay "
@@ -437,6 +437,27 @@ def note_tags(decision, zap_tags, info, cache):
             guid_tags += songs.song_tags(info)
         tags += guid_tags + build_boost_claim_tags(info)
     return tags
+
+
+# OnlyBoosts' relay (Reed, 2026-12-13, through OB-back: every boost his sites
+# and bots publish goes there too). Its kind 1 is boosts only: a NIP-73 `i` tag
+# plus a boost signal, which a TAGGED note carries (t=boost and an `amount` from
+# the claim tags). A PLAIN or COVERED note has no `i` tag and the relay would
+# refuse it (Reed does not want untagged notes there), so it is asked only for
+# a note that can land there. A refusal there is a relay's own answer, not a
+# send failure: it counts no acceptance and is not retried, and the hold needs
+# every relay to refuse. The sweep reads it too (relay_notes.EXTRA_RELAYS).
+BOOST_RELAY = ONLYBOOSTS_RELAY
+
+
+def publish_relays(event, outbox=get_outbox_relays):
+    """Where the show note goes: BOOST_RELAY first when the signed note
+    carries an `i` tag, then broadcast_event's own default (the show's kind
+    10002 outbox, then NOSTR_RELAYS). None, that default, otherwise. Read off
+    the signed event, so a resend of a pending note asks the same relays."""
+    if not any(t and t[0] == "i" for t in event.get("tags") or []):
+        return None
+    return list(dict.fromkeys([BOOST_RELAY] + outbox(event["pubkey"]) + NOSTR_RELAYS))
 
 
 def song_verdict(decision, why, info):
@@ -765,7 +786,7 @@ def main():
             save_json(PENDING_FILE, pending)
 
         print(f"  Publishing ({decision})...")
-        accepted, _ = broadcast_event(event)
+        accepted, _ = broadcast_event(event, relays=publish_relays(event))
         if not accepted:
             held(tx, ph, "no relay accepted the note; the same event is sent again next run")
             done(HOLD, "no relay accepted the note")

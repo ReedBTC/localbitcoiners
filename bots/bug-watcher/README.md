@@ -1,7 +1,8 @@
 # Bug-relay watcher (localbitcoiners)
 
 Ported from `ReedBTC/mynostr`'s `scripts/bug-watcher`. Polls
-`wss://relay.mynostr.app` every 10 minutes for kind-1 events tagged
+`wss://relay.onlyboosts.social` and `wss://relay.mynostr.app` every 10
+minutes for kind-1 events tagged
 `["t", "localbitcoiners-alpha"]` and opens one GitHub issue per new
 report in **`ReedBTC/localbitcoiners`** (labels `bug` + `from-relay`).
 
@@ -14,17 +15,22 @@ report in **`ReedBTC/localbitcoiners`** (labels `bug` + `from-relay`).
 - **Website side** (already shipped): the "Report a bug" item in the
   More ▾ dropdown opens a modal that signs a kind-1 note tagged
   `['t','localbitcoiners-alpha']` + `['client','localbitcoiners']` and
-  publishes it **only** to `wss://relay.mynostr.app`. See
-  `login-widget/src/lib/bugReport.js`.
-- **Relay** (PREREQUISITE): `relay.mynostr.app`'s strfry write-policy
-  must whitelist the literal tag `localbitcoiners-alpha` (Reed: this was
-  the whitelist you set up — confirm it accepts that exact string).
+  publishes it to the bug relays. See `login-widget/src/lib/bugReport.js`.
+- **Relays** (PREREQUISITE): each relay's strfry write-policy must accept
+  the literal tag `localbitcoiners-alpha` with `client=localbitcoiners`.
+  `relay.onlyboosts.social` took over the relay half of `relay.mynostr.app`
+  on 2026-12-13 (its policy is OnlyBoosts' `relay/policy/policy.py`); both
+  are read until the old one is retired.
 - **This watcher** (server side): turns those relay events into issues.
+  Every event is verified (id and signature) before the two relays'
+  answers are deduped by id, so a forged copy on one relay cannot hide
+  the genuine report on the other; one relay down is a warning, both
+  down fails the run.
 
 ## Config
 
 All site-specific values are in the `CONFIG` object at the top of
-`watcher.js`: `relay`, `tag` (`localbitcoiners-alpha`), `repo`
+`watcher.js`: `relays`, `tag` (`localbitcoiners-alpha`), `repo`
 (`ReedBTC/localbitcoiners`), `labels`. Nothing else needs editing.
 
 ## Requirements
