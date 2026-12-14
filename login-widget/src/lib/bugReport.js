@@ -6,26 +6,30 @@
  * Plebeian Market's bug-report widget. https://plebeian.market — thanks
  * to that team for the pattern.
  *
- * LB's bug-report channel rides the same dedicated relay mynostr uses
- * (`wss://relay.mynostr.app`), which only accepts events tagged with the
- * literal `["t", "localbitcoiners-alpha"]` (enforced by the relay's
- * strfry write-policy plugin). Reports are kind 1 notes signed by the
- * user's logged-in key, published *only* to that one relay — never to
- * outbox, never to the pool. Isolation is the whole point: bug reports
- * don't pollute the user's feed and don't land on third-party indexers.
+ * LB's bug-report channel is a pair of tag-gated relays (`BUG_RELAYS`):
+ * relay.onlyboosts.social, which took over the relay half of
+ * relay.mynostr.app on 2026-12-13, then relay.mynostr.app itself until that
+ * relay is shut down. Each accepts a kind 1 only with
+ * `["client", "localbitcoiners"]` and the literal
+ * `["t", "localbitcoiners-alpha"]` (their strfry write-policy plugins), and
+ * the bug watcher reads both and dedupes by id. Reports are kind 1 notes
+ * signed by the user's logged-in key, published *only* to those relays —
+ * never to outbox, never to the pool. Isolation is the whole point: bug
+ * reports don't pollute the user's feed and don't land on third-party
+ * indexers.
  *
  * Anti-pattern reminders (don't break these):
  *   - DO NOT publish() through the pool. Use the explicit relay set.
- *   - DO NOT add the bug relay to the user's read pool — reports leak.
- *   - DO NOT change the `t` tag without coordinating the relay's
- *     write-policy plugin (it requires the literal string) AND the
- *     bug-watcher filter.
+ *   - DO NOT add a bug relay to the user's read pool — reports leak.
+ *   - DO NOT change the `t` or `client` tag without coordinating both
+ *     relays' write-policy plugins (they require the literal strings) AND
+ *     the bug-watcher filter.
  */
 import { NDKEvent, NDKRelaySet, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk'
 import { getNDK, signWithTimeout } from './ndk.js'
 import { withTimeout } from './utils.js'
 
-export const BUG_RELAY = 'wss://relay.mynostr.app'
+export const BUG_RELAYS = ['wss://relay.onlyboosts.social', 'wss://relay.mynostr.app']
 export const BUG_TAG   = 'localbitcoiners-alpha'
 
 const PUBLISH_TIMEOUT_MS = 10_000
@@ -38,8 +42,9 @@ const PUBLISH_TIMEOUT_MS = 10_000
  * Signs with the logged-in user's key when available (so the watcher
  * attributes the issue to their real npub); otherwise signs with a
  * single-use throwaway key so a logged-OUT user can still report — the
- * relay gates on the tag, not the signer. Throws on signer failure, relay
- * reject, or 10s timeout — the modal surfaces the message inline.
+ * relays gate on the tags, not the signer. One relay accepting is enough.
+ * Throws on signer failure, both relays rejecting, or 10s timeout — the
+ * modal surfaces the message inline.
  *
  * `anonymous` forces the throwaway key for a logged-in user too: a report
  * opened from a "Report this" link beside an error names the npub in its
@@ -64,7 +69,7 @@ export async function publishBugReport(content, { anonymous = false } = {}) {
     await ev.sign(NDKPrivateKeySigner.generate())
   }
 
-  const relaySet = NDKRelaySet.fromRelayUrls([BUG_RELAY], ndk, false)
+  const relaySet = NDKRelaySet.fromRelayUrls(BUG_RELAYS, ndk, false)
   const publishedTo = await withTimeout(
     ev.publish(relaySet),
     PUBLISH_TIMEOUT_MS,

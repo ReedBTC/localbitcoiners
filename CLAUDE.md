@@ -39,12 +39,12 @@ The boost flow was ported back from the OnlyBoosts fork in 2026-08 (merge
 - **Every widget change ends the same way**: `cd login-widget && npm run build`
   (three vite targets, including the edge signer
   `functions/_shared/nostr-sign.js`), bump `VERSION` in `sw.js`, commit the
-  rebuilt bundle, then run the eight test scripts from the repo root:
+  rebuilt bundle, then run the nine test scripts from the repo root:
   `node scripts/test-sign-boost.mjs`, `test-boost-modal-render.mjs`,
   `test-keysend-upgrade.mjs`, `test-boostbox.mjs`, `test-payment-lookup.mjs`,
-  `test-voice-message.mjs`, `test-session-secret.mjs`, `test-bug-report.mjs`
-  (the last two also check the built bundle, so they are red until it is
-  rebuilt).
+  `test-voice-message.mjs`, `test-session-secret.mjs`, `test-bug-report.mjs`,
+  `test-publish-relays.mjs` (the last three also check the built bundle, so
+  they are red until it is rebuilt).
   They prove shapes, not rendering — after a structural change, open a modal
   in a browser.
 - **`assets/css/theme.css` and the widget's `var()` fallbacks are mirrors.**
@@ -164,6 +164,34 @@ fixes. Things that fail silently if missed:
   `'unsafe-eval'` in every page's meta tag and the `/ep###` head). Reed,
   2026-12-10: a separate branch after this one, Report-Only first.
 
+## OnlyBoosts' relay takes the relay half of relay.mynostr.app (onlyboosts-relay, 2026-12-13)
+
+`wss://relay.onlyboosts.social` (strfry, the same VPS) replaces the strfry
+half of `relay.mynostr.app`; that hostname keeps serving the data files, so
+the nine `/api` proxies do not move. Its policy is ReedBTC/onlyboosts
+`relay/policy/policy.py`. `scripts/test-publish-relays.mjs` holds the rules
+below. Things that fail silently if missed:
+
+- **Bug reports go to both** (`BUG_RELAYS` in `bugReport.js`, the new relay
+  first), one explicit relay set, one ack enough, until the old relay is
+  shut down; the bug watcher (LB-back) reads both and dedupes by id after
+  verifying. Neither relay goes in a read set: they hold bug reports.
+- **Kind 1 there is boosts only**: a NIP-73 podcast `i` tag plus t=boost, an
+  `amount` tag or a quoted event. Every boost note the site publishes passes
+  (checked 2026-12-13 against the policy: the show-key note, the donor's
+  episode, show and song notes, the Podcast Boosts note), so it is first in
+  `SHARE_NOTE_RELAYS`. A kind 1 that is not a boost passes
+  `publishSignedKindOne(ev, { boost: false })` and skips it: the calendar
+  announcement and the Podcast Boosts donation note. Never add it to
+  `BOOSTAGRAM_RELAYS`: it keeps kind 30078 only under OnlyBoosts' own `d`
+  names, so a receipt sent there is discarded.
+- **`toNostrEvent()` is async in NDK.** From lb-v87 to lb-v128 the calendar
+  publish handed a Promise to `publishSignedToRelays` (no id, so nothing went
+  to the site's relays; the outbox side still published) and the "share to
+  Nostr" announcement handed one to `publishSignedKindOne`, which sent
+  nothing at all. Both are awaited now; a publisher given a Promise sends
+  nothing without a word.
+
 ## A phone stays logged in, and the login modal opens behind a tap (lb-session-report, 2026-12-06)
 
 Ported from OnlyBoosts (their 059d1ab0, 2026-10-29). A NIP-46 login (Amber,
@@ -221,8 +249,8 @@ Send. Things that fail silently if missed:
   parse, and so on); anything else is reportable. A new expected outcome goes
   in that list, never in a call site. A server's own reason text can make an
   error read as expected ("rejected" in it is enough).
-- **⚠️ REPORTS ARE PUBLIC** (a note on `relay.mynostr.app`, an issue on the
-  public repository), so every captured string goes through `scrubForReport`:
+- **⚠️ REPORTS ARE PUBLIC** (a note on `relay.onlyboosts.social` and
+  `relay.mynostr.app`, an issue on the public repository), so every captured string goes through `scrubForReport`:
   wallet connection strings in every spelling (`nostrwalletconnect://`,
   percent-encoded), signer links, `nsec`/`ncryptsec`, invoices, LNURLs, a
   Blossom `Nostr …` authorisation, a `Bearer` or `Basic` credential, any run

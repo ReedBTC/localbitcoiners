@@ -793,7 +793,8 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
       const signed = noteRoute === 'bot'
         ? await signKindOneWithSite(template)
         : await signKindOneShareWithUser(template)
-      await publishSignedKindOne(signed)
+      // A donation note names no podcast, so not to the boost-only relay.
+      await publishSignedKindOne(signed, { boost: !donation })
       if (cancelledRef.current) return
       setShareState('shared')
     } catch (e) {
@@ -819,7 +820,7 @@ export default function ExternalBoostModal({ user, onClose, onRequestSignIn, onR
     setShareState('signing')
     setShareError('')
     try {
-      await publishSignedKindOne(event)
+      await publishSignedKindOne(event, { boost: !donation })
       if (cancelledRef.current) return
       setShareState('shared')
     } catch (e) {

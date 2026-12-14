@@ -99,5 +99,8 @@ export async function publishEventAnnouncement(template) {
   await signWithTimeout(event)
   // Outbox + SHARE_NOTE_RELAYS in parallel, the boost share note's path, so
   // the announcement does not depend on which pool relays are connected.
-  return publishSignedKindOne(event.toNostrEvent())
+  // Not a boost, so not to the boost-only relay.
+  // ⚠️ toNostrEvent is async: un-awaited, publishSignedKindOne got a Promise
+  // (no id, no sig) and published nothing, from lb-v87 to lb-v128.
+  return publishSignedKindOne(await event.toNostrEvent(), { boost: false })
 }
