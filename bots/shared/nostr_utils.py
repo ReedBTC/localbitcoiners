@@ -67,6 +67,13 @@ NOSTR_RELAYS = [
     "wss://relay.primal.net",
 ]
 
+# OnlyBoosts' relay (2026-12-13; Reed: every site and bot of his that publishes
+# a boost publishes it there too). Its kind 1 is boosts only: a NIP-73 `i` tag
+# plus a boost signal (t=boost, an `amount`, a quoted event); anything else is
+# refused with "blocked: …". Deliberately NOT in NOSTR_RELAYS, which the
+# leaderboards, follow_all and the reads use.
+ONLYBOOSTS_RELAY = "wss://relay.onlyboosts.social"
+
 # Relays that accept kind 1 and nothing else. relay.fountain.fm answers a REQ
 # for 30078 / 39089 / kind 0 with `kinds not supported` and returns no profile
 # data at all — it's a note relay only. `publish_to_nostr` drops these for

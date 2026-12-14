@@ -64,7 +64,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 from nostr_utils import (
     load_config, build_zap_splits_for_boost, write_dry_run_event, follow_all,
     with_header_image, STANDALONE_BOOST_IMAGE, npub_to_hex, nsec_to_pubkey_hex,
-    sign_event, broadcast_event, get_outbox_relays, NOSTR_RELAYS,
+    sign_event, broadcast_event, get_outbox_relays, NOSTR_RELAYS, ONLYBOOSTS_RELAY,
 )
 from collector_common import verify_raw_event
 import boost_formatter
@@ -409,7 +409,7 @@ def share_note_verdict(info, cache, age_sec, relays=None):
     """
     if (info.get("share_status") or "").strip().lower() != "published" or not info.get("share_note_id"):
         return None, None
-    ev = fetch_event(info["share_note_id"], relays or NOSTR_RELAYS, cache=cache)
+    ev = fetch_event(info["share_note_id"], relays or [ONLYBOOSTS_RELAY] + NOSTR_RELAYS, cache=cache)
     if not ev:
         if age_sec < SHARE_NOTE_HOLD_SEC:
             return HOLD, (f"the receipt names share note {info['share_note_id'][:12]}... and no relay "
@@ -439,13 +439,15 @@ def note_tags(decision, zap_tags, info, cache):
     return tags
 
 
-# OnlyBoosts' relay (OB-back, 2026-12-13). Its kind 1 is boosts only: a NIP-73
-# `i` tag plus a boost signal, which a TAGGED note carries (t=boost and an
-# `amount` from the claim tags). A PLAIN or COVERED note has no `i` tag and the
-# relay would refuse it, so it is asked only for a note that can land there.
-# A refusal there is a relay's own answer, not a send failure: it counts no
-# acceptance and is not retried, and the hold needs every relay to refuse.
-BOOST_RELAY = "wss://relay.onlyboosts.social"
+# OnlyBoosts' relay (Reed, 2026-12-13, through OB-back: every boost his sites
+# and bots publish goes there too). Its kind 1 is boosts only: a NIP-73 `i` tag
+# plus a boost signal, which a TAGGED note carries (t=boost and an `amount` from
+# the claim tags). A PLAIN or COVERED note has no `i` tag and the relay would
+# refuse it (Reed does not want untagged notes there), so it is asked only for
+# a note that can land there. A refusal there is a relay's own answer, not a
+# send failure: it counts no acceptance and is not retried, and the hold needs
+# every relay to refuse. The sweep reads it too (relay_notes.EXTRA_RELAYS).
+BOOST_RELAY = ONLYBOOSTS_RELAY
 
 
 def publish_relays(event, outbox=get_outbox_relays):

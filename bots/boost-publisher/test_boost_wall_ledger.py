@@ -449,6 +449,12 @@ check("Fountain's relay silent may not, however many others answer",
 check("fewer than half answering may not",
       not rn.sweep_ok({"wss://relay.fountain.fm": rn.OK, "wss://a": "error: x", "wss://b": "error: y"})[0])
 check("nothing asked is not a clean sweep", not rn.sweep_ok({})[0])
+check("relay.onlyboosts.social down never fails the sweep",
+      rn.sweep_ok({"wss://relay.fountain.fm": rn.OK, "wss://a": rn.OK, rn.EXTRA_RELAYS[0]: "error: down"})[0])
+check("nor does it make up a short count",
+      not rn.sweep_ok({"wss://relay.fountain.fm": rn.OK, "wss://a": "error: x", "wss://b": "error: y",
+                       rn.EXTRA_RELAYS[0]: rn.OK})[0])
+check("a default sweep asks it", rn.EXTRA_RELAYS[0] in rn.sweep("g", 0, query=lambda r, f: ([], rn.OK))[1])
 
 pages = []
 
